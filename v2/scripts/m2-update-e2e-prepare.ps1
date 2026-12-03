@@ -23,7 +23,10 @@ param(
     [string]$Out = 'dist-e2e',
     # Xray 26.10.21, hash from the official digest of the release.
     [string]$StartXrayUrl = 'https://github.com/XTLS/Xray-core/releases/download/v26.10.21/Xray-windows-64.zip',
-    [string]$StartXraySha256 = 'fc58c39ee2f2717b4c54d28d374362389e5319b20ae44aea76ea45a5243ec827'
+    [string]$StartXraySha256 = 'fc58c39ee2f2717b4c54d28d374362389e5319b20ae44aea76ea45a5243ec827',
+    # Build the 0.1.1 installer WITH the Flutter window (about 4 more minutes). m2-update-ui-test.ps1
+    # needs it: after the update, the window that a person clicks must still be there.
+    [switch]$WithWindow
 )
 
 $ErrorActionPreference = 'Stop'
@@ -38,8 +41,9 @@ Write-Host '==> 1/5  the 0.1.0 release (dist/): the build the test goes back to 
 & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $pkg -Version '0.1.0' -Sequence 1
 Assert-Ok 'package-release 0.1.0'
 
-Write-Host '==> 2/5  a 0.1.1 test installer (not for release: no window in it)'
-& powershell.exe -NoProfile -ExecutionPolicy Bypass -File $pkg -Version '0.1.1' -Sequence 13 -OutDir $Out -SkipFlutter
+Write-Host "==> 2/5  a 0.1.1 test installer (not for release$(if (-not $WithWindow) { ': no window in it' }))"
+$skip = if ($WithWindow) { @() } else { @('-SkipFlutter') }
+& powershell.exe -NoProfile -ExecutionPolicy Bypass -File $pkg -Version '0.1.1' -Sequence 13 -OutDir $Out @skip
 Assert-Ok 'package-release 0.1.1'
 
 $serve = Join-Path $e2e 'serve'
