@@ -129,8 +129,30 @@ class _CharonAppState extends State<CharonApp> {
   var _splashDone = false;
   final _splashKey = GlobalKey();
   final _navigatorKey = GlobalKey<NavigatorState>();
+  late var _tabTaps = widget.controller.tabTaps;
 
   HomeController get controller => widget.controller;
+
+  @override
+  void initState() {
+    super.initState();
+    controller.addListener(_closePagesOnTab);
+  }
+
+  @override
+  void dispose() {
+    controller.removeListener(_closePagesOnTab);
+    super.dispose();
+  }
+
+  /// The sidebar changes the tab under the page that is on top, and a page opened over a tab
+  /// (Updates, Licences, Privacy, Diagnostics are pushed routes) kept covering it: the window
+  /// seemed to ignore the sidebar. A press of any tab closes every page on top.
+  void _closePagesOnTab() {
+    if (controller.tabTaps == _tabTaps) return;
+    _tabTaps = controller.tabTaps;
+    _navigatorKey.currentState?.popUntil((route) => route.isFirst);
+  }
 
   @override
   Widget build(BuildContext context) {

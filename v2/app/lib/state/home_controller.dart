@@ -1103,11 +1103,16 @@ class HomeController extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Counts every press of a tab, also on the tab that is already open: a page that was opened
+  /// on top of a tab (Updates, Licences, Privacy, Diagnostics) has to close when a tab is
+  /// pressed, whichever one, and the index alone does not change when it is the same tab.
+  int get tabTaps => _tabTaps;
+  int _tabTaps = 0;
+
   void setTab(int index) {
-    if (_activeTabIndex != index) {
-      _activeTabIndex = index;
-      notifyListeners();
-    }
+    _tabTaps++;
+    _activeTabIndex = index;
+    notifyListeners();
   }
 
   UiState get uiState => projectState(_status, hasServers: _hasServers);
