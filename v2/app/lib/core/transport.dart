@@ -33,7 +33,11 @@ abstract interface class CoreTransport {
 /// not exist, so a missing service takes 5 s to report. Do not check that a
 /// pipe exists before connecting, a file check opens a connection to the server.
 class IpcTransport implements CoreTransport {
-  IpcTransport._(this._socket);
+  IpcTransport._(this._socket) {
+    // `add` writes later, so a write the peer refuses (the service died) fails here and not
+    // in the try of [send]. Without a listener it would escape as an uncaught async error.
+    _socket.done.then<void>((_) => _closed = true, onError: (Object _) => _closed = true);
+  }
 
   final Socket _socket;
   bool _closed = false;
