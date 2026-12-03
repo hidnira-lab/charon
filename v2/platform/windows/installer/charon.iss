@@ -48,6 +48,14 @@ Source: "uninstall.ps1"; DestDir: "{app}"; Flags: ignoreversion
 [Icons]
 Name: "{autoprograms}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"
 
+; The app writes these two keys itself, the first time it shows a toast (windows_toast.dart). Setup
+; creates nothing here (dontcreatekey): the lines only make the uninstaller delete them. HKCU is that
+; of the account running the uninstaller, so a UAC that asks for another admin's password leaves
+; the keys of the real user behind.
+[Registry]
+Root: HKCU; Subkey: "Software\Classes\charon"; Flags: dontcreatekey uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\AppUserModelId\Charon.Desktop"; Flags: dontcreatekey uninsdeletekey
+
 [Run]
 Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\install.ps1"" -SourceDir ""{app}"" -ProgramDir ""{app}"""; StatusMsg: "Installing the Charon service and protection filters..."; Flags: runhidden waituntilterminated
 Filename: "{app}\{#MyAppExeName}"; Description: "Open Charon now"; Flags: nowait postinstall skipifsilent runasoriginaluser
