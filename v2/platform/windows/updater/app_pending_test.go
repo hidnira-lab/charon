@@ -46,13 +46,19 @@ func TestAppSequenceIsUsedUpOnlyWhenTheNewVersionRuns(t *testing.T) {
 	}
 
 	// The installer ran: the service starts as 0.2.0 and the number is used up.
-	again("0.2.0")
+	updated := again("0.2.0")
 	raw, err := os.ReadFile(seqFile)
 	if err != nil || strings.TrimSpace(string(raw)) != "2" {
 		t.Fatalf("after the update runs, sequence.txt should hold 2, got %q (%v)", raw, err)
 	}
 	if _, err := os.Stat(filepath.Join(r.dir, "staging", pendingAppFile)); err == nil {
 		t.Fatal("the pending record should be gone once it is used up")
+	}
+
+	// The daily check fetches the same manifest again: after the update that is "up to date",
+	// not a refused downgrade (a real click test saw "downgrade refused" forever).
+	if cst, cErr := updated.CheckUpdate(context.Background()); cErr != nil || cst.GetStage() != charonv1.UpdateStage_UPDATE_UP_TO_DATE {
+		t.Fatalf("after the update the same release must read up to date, got %v / %v", cst.GetStage(), cErr)
 	}
 }
 

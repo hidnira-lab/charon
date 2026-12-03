@@ -37,7 +37,7 @@ const (
 var (
 	ErrInvalidSignature  = errors.New("update: manifest signature verification failed")
 	ErrMalformedManifest = errors.New("update: malformed release manifest")
-	ErrSequenceRollback  = errors.New("update: manifest sequence number is not newer than current sequence")
+	ErrSequenceRollback  = errors.New("update: manifest sequence number is older than the current sequence")
 	ErrVersionTooOld     = errors.New("update: installed version is older than manifest min_version")
 	ErrArtifactNotFound  = errors.New("update: no matching artifact in manifest")
 	ErrSizeMismatch      = errors.New("update: artifact size does not match manifest")
@@ -83,8 +83,9 @@ type VerifierConfig struct {
 	TrustedPublicKeys []ed25519.PublicKey
 
 	// CurrentSequence is the sequence number of the currently installed release
-	// (or the highest sequence seen so far). A manifest with Sequence <= CurrentSequence
-	// is rejected as a downgrade or replay.
+	// (or the highest sequence seen so far). A manifest with Sequence < CurrentSequence
+	// is rejected as a downgrade. The same number is the same release and is accepted, so
+	// that a check made after an update finds "up to date" instead of an error.
 	CurrentSequence uint64
 
 	// CurrentVersion is the installed Charon version (e.g. "0.1.0").
@@ -142,7 +143,9 @@ func VerifyManifest(manifestBytes, sigBytes []byte, cfg VerifierConfig) (*Manife
 		return nil, err
 	}
 
-	if m.Sequence <= cfg.CurrentSequence {
+	// The same number is the same release (the service keeps the number of the last release it
+	// installed, and the daily check fetches that release again): only a LOWER number is old.
+	if m.Sequence < cfg.CurrentSequence {
 		return nil, ErrSequenceRollback
 	}
 

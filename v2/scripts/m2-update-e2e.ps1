@@ -18,7 +18,7 @@
       * S1  core update: a real newer core (26.10.31). The tunnel is up when Apply now is
             pressed, so the swap must wait, and run by itself after the disconnect, pass
             the config check and the handshake against the real server. Then a connect with
-            the new core, a replay of the old manifest (must be refused), the one tap
+            the new core, the same manifest again (reads up to date), the one tap
             rollback, and a restart of the service (the version must come from the binary)
       * S2  a core that takes the config but never opens its SOCKS port: the handshake
             check fails and the old core must come back by itself
@@ -173,7 +173,9 @@ try {
     Check 'S1 a real connect with the new core comes up' (Has $c 'phase=PHASE_UP')
     [void](Probe 'disconnect' 90)
     $rp = Probe 'updatecheck'
-    Check 'S1 the manifest that was just applied is refused as a replay' (Has $rp 'error\.update\.rollback') (($rp | Select-Object -First 2) -join ' | ')
+    # The same release number is the same release: it reads "up to date" (it was refused as a "downgrade" before,
+    # and a real click test saw "downgrade refused" forever after a successful update). An OLDER one is still refused.
+    Check 'S1 the manifest that was just applied reads up to date, it is not an error' ((Has $rp 'CORE stage=UPDATE_UP_TO_DATE') -and -not (Has $rp 'error\.update\.rollback')) (($rp | Select-Object -First 2) -join ' | ')
     $rb = Probe 'rollbackcore'
     Check 'S1 the one tap rollback brings the old core back' (Has (Line $rb 'rollback') 'stage=UPDATE_ROLLED_BACK.*current=26.10.21') (Line $rb 'rollback')
     Check 'S1 xray.exe is the old core again' ((Sha "$ProgramDir\xray.exe") -eq $startSha)

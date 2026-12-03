@@ -106,11 +106,13 @@ func TestVerifyManifestOrderAndDualKeys(t *testing.T) {
 		t.Fatalf("expected ErrInvalidSignature for tampered manifest, got %v", err)
 	}
 
-	// 5. Sequence rollback or replay (Sequence <= CurrentSequence) is rejected.
+	// 5. A LOWER sequence number is a downgrade and is rejected. The SAME number is the release
+	// that is installed (the daily check fetches it again after an update), so it is accepted:
+	// a real click test showed "downgrade refused" forever after a successful update.
 	cfgRollback := cfg
 	cfgRollback.CurrentSequence = 5
-	if _, err := update.VerifyManifest(manifestBytes, sig1, cfgRollback); !errors.Is(err, update.ErrSequenceRollback) {
-		t.Fatalf("expected ErrSequenceRollback when sequence==current, got %v", err)
+	if _, err := update.VerifyManifest(manifestBytes, sig1, cfgRollback); err != nil {
+		t.Fatalf("the manifest of the installed release (sequence==current) must be accepted, got %v", err)
 	}
 	cfgRollback.CurrentSequence = 6
 	if _, err := update.VerifyManifest(manifestBytes, sig1, cfgRollback); !errors.Is(err, update.ErrSequenceRollback) {

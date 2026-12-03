@@ -206,15 +206,27 @@ func TestCheckUpdateChunkUploadApplyQueueAndRollback(t *testing.T) {
 		t.Fatalf("expected xray.exe to be restored to oldCoreBytes after RollbackCore")
 	}
 
-	// 7. Sequence downgrade (sequence 2 again after sequence 2 was applied) is rejected!
+	// 7. A LOWER sequence number (1, after sequence 2 was applied) is a downgrade and is rejected.
+	_, _, _, oldAppBundle := buildSignedManifestAndBundle(t, priv, 1, "0.1.5", "26.3.99", newCoreBytes, newAppBytes)
 	_, replayErr := ag.HandleFileChunk(&charonv1.UpdateFileChunk{
+		Kind:   charonv1.UpdateKind_UPDATE_KIND_APP,
+		Offset: 0,
+		Data:   oldAppBundle,
+		Last:   true,
+	})
+	if replayErr == nil || replayErr.GetCode() != charonv1.ErrorCode_ERROR_UPDATE_SIGNATURE_INVALID {
+		t.Fatalf("expected downgrade rejection for sequence 1, got %v", replayErr)
+	}
+
+	// 8. The SAME number is the same release (its core was applied above): its app file is accepted.
+	same, sameErr := ag.HandleFileChunk(&charonv1.UpdateFileChunk{
 		Kind:   charonv1.UpdateKind_UPDATE_KIND_APP,
 		Offset: 0,
 		Data:   appBundle,
 		Last:   true,
 	})
-	if replayErr == nil || replayErr.GetCode() != charonv1.ErrorCode_ERROR_UPDATE_SIGNATURE_INVALID {
-		t.Fatalf("expected replay/rollback rejection for sequence 2, got %v", replayErr)
+	if sameErr != nil || same.GetStage() != charonv1.UpdateStage_UPDATE_READY {
+		t.Fatalf("the same release (sequence 2) must be accepted, got %v %v", same, sameErr)
 	}
 }
 
