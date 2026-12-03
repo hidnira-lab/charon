@@ -167,6 +167,7 @@ func New(cfg Config) (*Agent, error) {
 		uploads: make(map[charonv1.UpdateKind]*uploadSession),
 	}
 	a.coreState.CurrentVersion = cfg.CurrentCoreVersion
+	a.commitPendingApp()
 	if cfg.CoreVersionOf != nil {
 		if prev := filepath.Join(binDir, "xray.prev.exe"); fileExists(prev) {
 			a.prevCoreVer = cfg.CoreVersionOf(prev)
@@ -460,7 +461,7 @@ func (a *Agent) ApplyUpdate(req *charonv1.ApplyUpdate) (*charonv1.UpdateState, *
 		}
 		targetState.Stage = charonv1.UpdateStage_UPDATE_APPLYING
 		targetState.StagedInstaller = a.stagedAppPath
-		a.saveSequenceLocked(a.stagedAppSeq)
+		a.savePendingAppLocked()
 		a.emitLocked(targetState)
 		return proto.Clone(targetState).(*charonv1.UpdateState), nil
 	}
@@ -482,7 +483,7 @@ func (a *Agent) OnTunnelIdle() {
 	if a.appState.GetStage() == charonv1.UpdateStage_UPDATE_QUEUED && a.stagedAppPath != "" {
 		a.appState.Stage = charonv1.UpdateStage_UPDATE_APPLYING
 		a.appState.StagedInstaller = a.stagedAppPath
-		a.saveSequenceLocked(a.stagedAppSeq)
+		a.savePendingAppLocked()
 		a.emitLocked(a.appState)
 	}
 }
@@ -609,6 +610,45 @@ func (a *Agent) verifyManifestLocked(manifestBytes, sigBytes []byte) (*update.Ma
 		CurrentSequence:   a.curSeq,
 		CurrentVersion:    a.curAppVer,
 	})
+}
+
+// pendingAppFile remembers the app release whose installer was handed to the window:
+// "<version> <sequence>". The window starts the installer after the service answers, and
+// that can still fail (the prompt is refused, the installer stops), so the sequence number
+// is not used up yet. commitPendingApp does that once the version that runs is the new one.
+const pendingAppFile = "pending-app.txt"
+
+func (a *Agent) savePendingAppLocked() {
+	_ = writeFileAtomic(
+		filepath.Join(a.stagingDir, pendingAppFile),
+		[]byte(a.stagedAppVer+" "+strconv.FormatUint(a.stagedAppSeq, 10)+"\n"),
+		0o600,
+	)
+}
+
+// commitPendingApp turns a pending app release into the current sequence number when the
+// running version has reached it, and forgets the record. An installer that never ran
+// leaves the record where it is, and the same release can be tried again.
+func (a *Agent) commitPendingApp() {
+	path := filepath.Join(a.stagingDir, pendingAppFile)
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return
+	}
+	f := strings.Fields(string(raw))
+	if len(f) != 2 {
+		_ = os.Remove(path)
+		return
+	}
+	seq, err := strconv.ParseUint(f[1], 10, 64)
+	if err != nil {
+		_ = os.Remove(path)
+		return
+	}
+	if update.CompareSemver(a.curAppVer, f[0]) >= 0 {
+		a.saveSequenceLocked(seq)
+		_ = os.Remove(path)
+	}
 }
 
 func (a *Agent) saveSequenceLocked(seq uint64) {
