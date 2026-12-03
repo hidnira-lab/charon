@@ -114,6 +114,18 @@ try {
     Copy-Item "$mf\m13.json" "$serve\manifest.json" -Force
     Copy-Item "$mf\m13.json.sig" "$serve\manifest.json.sig" -Force
     $changed = $true
+
+    # The test must start from the build that was just made (the window, the service and install.ps1 are
+    # in it): what is installed may be an older one, and a first run tested exactly that by mistake.
+    Step 'setup: the freshly built 0.1.0 goes over what is installed'
+    $p0 = Start-Process -FilePath $installer010 -ArgumentList ('/SILENT /SUPPRESSMSGBOXES /NORESTART /LOG="{0}"' -f (Join-Path $LogDir "update-ui-$stamp-start.inno.log")) -PassThru
+    if (-not $p0.WaitForExit(300000)) { Stop-Process -Id $p0.Id -Force -ErrorAction SilentlyContinue }
+    Check 'the fresh 0.1.0 installed, exit code 0' ($p0.ExitCode -eq 0) "exit $($p0.ExitCode)"
+    [void](WaitFor 'Running' 40)
+    Check 'the service runs again' ((State) -eq 'Running')
+    $acl = "$(& icacls.exe "$DataDir\staging" 2>&1)"
+    Check 'staging: the installing user can read it (the fix of install.ps1 is in)' ($acl -match '\(OI\)\(RX\)') ($acl -replace '\s+', ' ')
+    Info ("charon.exe of this build: " + (Get-Item "$ProgramDir\charon.exe").LastWriteTime)
     $web = Start-Process -FilePath $py -ArgumentList @('-m', 'http.server', "$Port", '--bind', '127.0.0.1', '--directory', "`"$serve`"") -PassThru -WindowStyle Hidden
     Start-Sleep -Seconds 2
     $got = try { (Invoke-WebRequest -UseBasicParsing -Uri "http://127.0.0.1:$Port/manifest.json" -TimeoutSec 10).StatusCode } catch { 0 }
