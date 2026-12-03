@@ -13,7 +13,8 @@ void main() {
         localizationsDelegates: AppLocalizations.localizationsDelegates,
         supportedLocales: AppLocalizations.supportedLocales,
         home: MediaQuery(
-          data: MediaQueryData(disableAnimations: reduce),
+          // The real window size: a 0 x 0 screen would count as a phone and open the sheet.
+          data: MediaQueryData(size: const Size(1024, 768), disableAnimations: reduce),
           child: Scaffold(body: Center(child: child)),
         ),
       );
