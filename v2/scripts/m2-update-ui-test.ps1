@@ -167,8 +167,15 @@ try {
     $seq = if (Test-Path "$DataDir\staging\sequence.txt") { (Get-Content "$DataDir\staging\sequence.txt" -Raw).Trim() } else { '' }
     Check 'the new version runs, so the release number 13 is now used up' ($seq -eq '13') "sequence.txt = '$seq'"
     Check 'the pending record is gone' (-not (Test-Path "$DataDir\staging\pending-app.txt"))
+    # With auto reconnect on, the new service brings the tunnel back by itself: then the gate is Armed
+    # and its filters are meant to be there. What must never happen is filters with NO tunnel (the
+    # internet held for nothing), or a tunnel with no filters (the kill switch gone).
+    $hs = Probe 'hello'
+    $st = ($hs | Where-Object { $_ -match 'phase=' } | Select-Object -Last 1)
+    $up = $st -match 'phase=PHASE_UP' -and $st -match 'gate=GATE_ARMED'
+    $idle = $st -match 'phase=PHASE_IDLE' -and $st -match 'gate=GATE_DISARMED'
     Info "filters 30 s later: $(WfpCount)"
-    Check 'no Charon filter is left holding traffic after the update' ((WfpCount) -eq 0) "$(WfpCount) filters"
+    Check 'the filters match the state: Up and Armed with filters, or Idle and Disarmed with none' (($up -and (WfpCount) -gt 0) -or ($idle -and (WfpCount) -eq 0)) "$(WfpCount) filters, $st"
 }
 catch {
     Write-Host "ABORTED: $_" -ForegroundColor Red
