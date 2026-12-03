@@ -76,3 +76,67 @@ func TestInstallScript_SourceDirDefaultsToItsOwnFolder(t *testing.T) {
 		t.Fatal("$PSScriptRoot must not be a default inside the param block (empty with [Parameter()] and -File)")
 	}
 }
+
+// The window starts the staged installer with a UAC prompt, and Windows looks the file up
+// with the rights of the window before it raises the prompt. A staging folder that only
+// administrators could see made a real Install fail in 51 ms ("cannot find the file"),
+// with no prompt. This runs the staging block of the real script, on a temp folder, for
+// the user running the test, and reads what icacls says: read and run, never write or delete.
+func TestInstallScript_StagingIsReadableButNotWritableByTheInstallingUser(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("Windows PowerShell and icacls")
+	}
+	ps, err := exec.LookPath("powershell.exe")
+	if err != nil {
+		t.Skip("no powershell.exe")
+	}
+	raw, err := os.ReadFile("install.ps1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := strings.ReplaceAll(string(raw), "\r\n", "\n")
+	start := strings.Index(text, `$staging = Join-Path $DataDir "staging"`)
+	endMark := "throw \"icacls could not give"
+	end := strings.Index(text, endMark)
+	if start < 0 || end < start {
+		t.Fatal("the staging block of install.ps1 was not found")
+	}
+	end += strings.Index(text[end:], "\n")
+	block := text[start:end]
+
+	dataDir := t.TempDir()
+	script := "$ErrorActionPreference = 'Stop'\n" +
+		"$DataDir = '" + dataDir + "'\n" +
+		"$InstallingUserSID = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value\n" +
+		block + "\n" +
+		"& icacls.exe $staging\nWrite-Output \"SID=$InstallingUserSID\"\n"
+	path := filepath.Join(t.TempDir(), "staging block.ps1")
+	if err := os.WriteFile(path, []byte(script), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out, err := exec.Command(ps, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", path).CombinedOutput()
+	if err != nil {
+		t.Fatalf("the staging block failed: %v\n%s", err, out)
+	}
+	s := string(out)
+	i := strings.Index(s, "SID=")
+	if i < 0 {
+		t.Fatalf("no SID in the output:\n%s", s)
+	}
+	sid := strings.TrimSpace(s[i+4:])
+	// The line of the installing user in the icacls listing, e.g. "*S-1-5-21-..:(OI)(RX)".
+	var entry string
+	for _, l := range strings.Split(s, "\n") {
+		if strings.Contains(l, ":(OI)(RX)") && (strings.Contains(l, sid) || strings.Contains(l, `\`)) {
+			entry = l
+		}
+	}
+	if entry == "" {
+		t.Fatalf("the installing user has no (OI)(RX) entry on the staging folder:\n%s", s)
+	}
+	for _, bad := range []string{"(F)", "(M)", "(W)", "(D)", "WD", "DC"} {
+		if strings.Contains(entry, bad) {
+			t.Fatalf("the installing user must not write or delete in staging, got %q", entry)
+		}
+	}
+}

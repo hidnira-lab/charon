@@ -79,6 +79,16 @@ New-Item -ItemType Directory -Force -Path $DataDir | Out-Null
 # Record the installing user's SID so the pipe server limits access to this user.
 Set-Content -Path (Join-Path $DataDir "owner.sid") -Value $InstallingUserSID -Encoding ASCII -NoNewline
 
+# The staging folder holds the installers the service has verified. The window starts them
+# with a UAC prompt, and Windows looks the file up with the rights of the window BEFORE it
+# raises that prompt, so a folder only administrators can see made Install fail at once
+# ("cannot find the file") with no prompt at all. The installing user may therefore read and
+# run what is in it, and nothing more: no write, no delete, so a verified file cannot be swapped.
+$staging = Join-Path $DataDir "staging"
+New-Item -ItemType Directory -Force -Path $staging | Out-Null
+& icacls.exe $staging /grant:r "*${InstallingUserSID}:(OI)(RX)" | Out-Null
+if ($LASTEXITCODE -ne 0) { throw "icacls could not give the installing user read access to $staging (exit $LASTEXITCODE)" }
+
 # install.ps1 and uninstall.ps1 go along, so that the window can find the script of
 # "Repair" in the program folder, which only administrators can write to.
 # When the files are already in the program folder (a repair), copying a file onto

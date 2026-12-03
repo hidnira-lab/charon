@@ -150,6 +150,10 @@ function VerifyInstall([string]$label, [bool]$probe) {
     Check "$label program folder: Users read and execute only" (($pr -match 'ReadAndExecute') -and ($pr -notmatch 'Write|Modify|FullControl|Delete')) $pr
     $dr = (Rights $DataDir 'S-1-5-32-545') + (Rights $DataDir 'S-1-1-0') + (Rights $DataDir 'S-1-5-11')
     Check "$label data folder: no entry for Users, Everyone, Authenticated Users" ($dr -eq '') $dr
+    # The window starts the staged installer with a UAC prompt, and Windows looks the file up with the
+    # rights of the window first: the installing user must read and run it, never write or delete it.
+    $sr = Rights (Join-Path $DataDir 'staging') $me
+    Check "$label staging folder: the installing user may read and run, not write or delete" (($sr -match 'ReadAndExecute') -and ($sr -notmatch 'Write|Modify|FullControl|Delete')) $sr
     Check "$label Start menu shortcut" (Test-Path $Shortcut)
     $reg = Get-ItemProperty $AppKey -ErrorAction SilentlyContinue
     Check "$label uninstall entry" ($null -ne $reg -and $reg.UninstallString) "$($reg.DisplayVersion)"
