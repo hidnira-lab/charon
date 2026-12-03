@@ -44,7 +44,7 @@ The Android build embeds Xray-core in `charon.aar`, so the Go modules that Xray-
 
 Versions below are the ones locked in `app/pubspec.lock`. Packages used only for development and testing (for example `flutter_lints` and `flutter_test`) are not shipped and are not listed. The iOS, macOS, Linux and web parts of the plugins below are not shipped either.
 
-* **Flutter SDK**: BSD 3-Clause License (Copyright 2014 The Flutter Authors). The Flutter engine and its own third party components are listed with their licences in the Licences screen of the app.
+* **Flutter SDK**: BSD 3-Clause License (Copyright 2014 The Flutter Authors).
 * **`cryptography` (2.9.0)**: Apache License 2.0 (compatible with GPL 3.0)
 * **`dart_ipc` (2.0.2)**: MIT License
 * **`ffi` (2.2.0)**: BSD 3-Clause License
