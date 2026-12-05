@@ -310,13 +310,15 @@ Future<void> run(List<String> args) async {
     case 'logs':
       // What the service wrote in its own log (it keeps the last lines in memory), so a
       // connect that failed can say why. The core log never holds a destination.
+      // "logs 60 access" reads the Xray access log instead: it holds destinations, keep it on this PC.
+      final source = args.length > 2 && args[2] == 'access' ? LogSource.LOG_SOURCE_XRAY_ACCESS : LogSource.LOG_SOURCE_CHARON_CORE;
       final lines = <LogLine>[];
       final sub = client.events.listen((e) {
-        if (e.hasLogs() && e.logs.source == LogSource.LOG_SOURCE_CHARON_CORE) lines.addAll(e.logs.lines);
+        if (e.hasLogs() && e.logs.source == source) lines.addAll(e.logs.lines);
       });
       await client.subscribe(Subscription(
         topics: [Topic.TOPIC_LOGS],
-        logSource: LogSource.LOG_SOURCE_CHARON_CORE,
+        logSource: source,
         minLevel: LogLevel.LOG_LEVEL_INFO,
       ));
       await Future<void>.delayed(const Duration(seconds: 3));
