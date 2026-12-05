@@ -553,4 +553,38 @@ void main() {
       expect(tester.widget<TextField>(_field(0)).controller!.text, _goodPass);
     });
   });
+
+  group('On a phone with the keyboard up', () {
+    // The sheet was lifted over the keyboard twice (by the route and by the dialog), so the
+    // body had no room left and the fields could not be seen while typing.
+    testWidgets('the fields stay on screen above the keyboard, and so do the buttons', (tester) async {
+      const size = Size(390, 844);
+      const keyboard = 300.0;
+      final dpr = tester.view.devicePixelRatio;
+      tester.view.physicalSize = size * dpr;
+      addTearDown(tester.view.reset);
+      addTearDown(tester.view.resetViewInsets);
+      final c = controllerWithSync(PairFake());
+      await tester.pumpWidget(_app(
+        (context) => TextButton(onPressed: () => PairDeviceDialog.show(context, c, deviceName: 'Laptop'), child: const Text('open')),
+      ));
+      await tester.tap(find.text('open'));
+      await tester.pumpAndSettle();
+
+      tester.view.viewInsets = FakeViewPadding(bottom: keyboard * dpr);
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+
+      final top = size.height - keyboard;
+      final body = tester.getRect(find.descendant(of: find.byType(CharonDialog), matching: find.byType(SingleChildScrollView)).first);
+      expect(body.height, greaterThan(200), reason: 'the body keeps room for the fields');
+      for (final i in [0, 1]) {
+        final box = tester.getRect(_field(i));
+        expect(box.top, greaterThanOrEqualTo(body.top), reason: 'field $i is not cut off at the top of the body');
+        expect(box.bottom, lessThanOrEqualTo(body.bottom), reason: 'field $i is not cut off at the foot of the body');
+        expect(box.bottom, lessThanOrEqualTo(top), reason: 'field $i is above the keyboard');
+      }
+      expect(tester.getRect(_btn('Continue')).bottom, lessThanOrEqualTo(top));
+    });
+  });
 }

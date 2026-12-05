@@ -21,10 +21,16 @@ Future<T?> showMobileSheet<T>(BuildContext context, WidgetBuilder builder, {bool
       reverseCurve: CharonCurves.exit,
     ),
     // A sheet route has no Scaffold, so nothing lifts it over the keyboard: pad it by hand
-    // and let the frame's scroll view absorb the shorter room.
+    // and let the frame's scroll view absorb the shorter room. The inset is then spent, so
+    // it is taken off what the sheet sees: a dialog inside that padded by it again would take
+    // the keyboard's height twice and leave no room for its fields.
     builder: (context) => Padding(
       padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(context).bottom),
-      child: builder(context),
+      child: MediaQuery.removeViewInsets(
+        context: context,
+        removeBottom: true,
+        child: Builder(builder: builder),
+      ),
     ),
   );
 }
