@@ -7,6 +7,7 @@ import 'package:fixnum/fixnum.dart';
 import 'package:flutter/material.dart';
 
 import '../gen/charon/v1/charon.pb.dart';
+import 'sync_session.dart';
 import 'token_store.dart';
 import 'vault_codec.dart';
 
@@ -584,14 +585,18 @@ class SyncController extends ChangeNotifier {
   SyncController({
     TokenStore? tokenStore,
     FileVaultAdapter? fileAdapter,
+    SyncSessionStore? sessionStore,
     this.kdfMemoryKiB = VaultCodec.defaultMemoryKiB,
     this.kdfIterations = VaultCodec.defaultIterations,
     this.kdfParallelism = VaultCodec.defaultParallelism,
     this.useIsolateForCrypto = true,
   })  : _tokenStore = tokenStore ?? TokenStore.platform(),
-        _fileAdapter = fileAdapter ?? const FileVaultAdapter();
+        _fileAdapter = fileAdapter ?? const FileVaultAdapter(),
+        // ignore: prefer_initializing_formals
+        _sessionStore = sessionStore;
 
   final TokenStore _tokenStore;
+  final SyncSessionStore? _sessionStore;
   final FileVaultAdapter _fileAdapter;
   final int kdfMemoryKiB;
   final int kdfIterations;
@@ -621,8 +626,69 @@ class SyncController extends ChangeNotifier {
     final trimmed = name.trim();
     if (trimmed.isNotEmpty && _deviceName != trimmed) {
       _deviceName = trimmed;
+      unawaited(_remember());
       notifyListeners();
     }
+  }
+
+  Future<void> _saving = Future<void>.value();
+
+  /// Saves where the server is and how far this device has read, so a restart can pick
+  /// up from here. Nothing is saved while unpaired. A failure to save never breaks a sync.
+  /// The saves run one after the other, since two at once would fight over the side file
+  /// and the older one could land last.
+  Future<void> _remember() {
+    final store = _sessionStore;
+    if (store == null || _serverClient == null) return _saving;
+    final session = SyncSession(serverUrl: _serverUrl, deviceName: _deviceName, lastSeenRevision: _lastSeenRevision);
+    return _saving = _saving.then((_) => store.save(session));
+  }
+
+  /// Brings back the pairing that was saved at the last launch: the address and revision
+  /// from the session file, the token from the secure storage. Both are needed, and a
+  /// half that has no other is dropped. No network call is made, the first request after
+  /// this finds out whether the server still knows the token.
+  Future<bool> restore({bool allowLoopbackHttpForTests = false}) async {
+    final store = _sessionStore;
+    if (store == null || _state != SyncState.unpaired) return false;
+    final session = await store.load();
+    if (session == null) return false;
+    final token = await _tokenStore.readToken();
+    if (token == null || token.isEmpty) {
+      await store.erase();
+      return false;
+    }
+    final SyncServerClient client;
+    try {
+      client = SyncServerClient(baseUrl: session.serverUrl, allowLoopbackHttpForTests: allowLoopbackHttpForTests);
+    } on SyncServerException {
+      return false;
+    }
+    _serverClient?.close();
+    _serverClient = client;
+    _serverUrl = session.serverUrl;
+    if (session.deviceName.isNotEmpty) _deviceName = session.deviceName;
+    _lastSeenRevision = session.lastSeenRevision;
+    _state = SyncState.paired;
+    notifyListeners();
+    return true;
+  }
+
+  /// Forgets the pairing on this device only: the token and the saved session are
+  /// deleted and nothing is sent. For "Erase all data", which must not wait for a network.
+  /// The server keeps its record of this device until the operator revokes it.
+  Future<void> forgetLocal() async {
+    await _tokenStore.deleteToken();
+    await _sessionStore?.erase();
+    _serverClient?.close();
+    _serverClient = null;
+    _conflictInfo = null;
+    _activePairingTicket = null;
+    _errorReason = null;
+    _errorMessage = null;
+    _lastSeenRevision = 0;
+    _state = SyncState.unpaired;
+    notifyListeners();
   }
 
   /// Test helper or persistence restore to set the highest revision this device
@@ -665,6 +731,7 @@ class SyncController extends ChangeNotifier {
       _deviceName = deviceName.trim().isEmpty ? _deviceName : deviceName.trim();
       _lastSeenRevision = res.revision;
       _state = SyncState.paired;
+      await _remember();
       notifyListeners();
       return true;
     } on SyncServerException catch (e) {
@@ -712,6 +779,7 @@ class SyncController extends ChangeNotifier {
       _serverUrl = serverUrl.trim();
       _deviceName = deviceName.trim().isEmpty ? _deviceName : deviceName.trim();
       _state = SyncState.paired;
+      await _remember();
       notifyListeners();
       return true;
     } on SyncServerException catch (e) {
@@ -762,6 +830,7 @@ class SyncController extends ChangeNotifier {
       _lastSeenRevision = meta.revision;
       _conflictInfo = null;
       _state = SyncState.paired;
+      await _remember();
       notifyListeners();
       return true;
     } on SyncConflictException catch (c) {
@@ -820,6 +889,7 @@ class SyncController extends ChangeNotifier {
       _lastSeenRevision = payload.revision.toInt();
       _conflictInfo = null;
       _state = SyncState.paired;
+      await _remember();
       notifyListeners();
       return payload;
     } on VaultException catch (ve) {
@@ -876,16 +946,7 @@ class SyncController extends ChangeNotifier {
         // Best effort: the server may be gone. The local token is deleted below either way.
       }
     }
-    await _tokenStore.deleteToken();
-    _serverClient?.close();
-    _serverClient = null;
-    _conflictInfo = null;
-    _activePairingTicket = null;
-    _errorReason = null;
-    _errorMessage = null;
-    _lastSeenRevision = 0;
-    _state = SyncState.unpaired;
-    notifyListeners();
+    await forgetLocal();
   }
 
   /// What the sync server holds (revision 0 means no vault yet), for the pairing

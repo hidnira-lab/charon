@@ -16,6 +16,8 @@ import 'state/home_controller.dart';
 import 'state/os_toasts.dart';
 import 'state/service_view.dart';
 import 'state/ui_prefs.dart';
+import 'sync/sync_client.dart';
+import 'sync/sync_session.dart';
 import 'theme/theme.dart';
 import 'ui/common/ambient.dart';
 import 'ui/common/toast_host.dart';
@@ -39,9 +41,12 @@ Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   unawaited(GeoIp.load()); // only needed once the user adds a server
   final prefs = Platform.isAndroid ? await FileUiPrefsStore.androidDefault() : FileUiPrefsStore.windowsDefault();
-  final controller = HomeController(uiPrefs: prefs);
+  // The sync pairing is remembered in a file beside the one for the looks.
+  final syncStore = prefs == null ? null : FileSyncSessionStore.besides(prefs.path);
+  final controller = HomeController(uiPrefs: prefs, syncController: SyncController(sessionStore: syncStore));
   // The saved theme and language are in place before the first frame.
   await controller.loadUiPrefs();
+  await controller.sync.restore();
   if (Platform.isWindows) {
     // "Detect city": the position is read once, matched offline and dropped.
     unawaited(CityTable.load().then((_) => controller.useLocationReader(readWindowsLocation)));

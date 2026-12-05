@@ -1093,6 +1093,8 @@ class HomeController extends ChangeNotifier {
     // Fresh means the setup is due again.
     _setupDone = false;
     await _uiStore?.erase();
+    // The pairing with the sync server goes too: the token and the saved session, no network.
+    await _sync.forgetLocal();
     if (_client != null) {
       try {
         await _client!.setConfig(_config!);
