@@ -3,6 +3,7 @@ import 'dart:ffi';
 import 'dart:io';
 
 import 'package:ffi/ffi.dart';
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:flutter/services.dart';
 
 /// Stores the sync device bearer token in the operating system's secure storage
@@ -12,7 +13,15 @@ abstract interface class TokenStore {
   Future<void> writeToken(String token);
   Future<void> deleteToken();
 
+  /// Tests set this (see `test/flutter_test_config.dart`) so that no test can reach the real
+  /// credential store of the machine it runs on: a test that built a controller and then
+  /// unpaired or erased would delete the token of the owner's real pairing.
+  @visibleForTesting
+  static TokenStore Function()? debugFactory;
+
   factory TokenStore.platform({String targetName = defaultTargetName}) {
+    final fake = debugFactory;
+    if (fake != null) return fake();
     if (Platform.isWindows) {
       return WindowsCredentialTokenStore(targetName: targetName);
     }
