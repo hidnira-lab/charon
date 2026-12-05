@@ -17,6 +17,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/hidnira-lab/charon/server/charonsync/datalock"
 	"github.com/hidnira-lab/charon/server/charonsync/server"
 	"github.com/hidnira-lab/charon/server/charonsync/store"
 	"github.com/hidnira-lab/charon/server/charonsync/tlscert"
@@ -77,12 +78,33 @@ func openStore(dataDir string) *store.Store {
 	return st
 }
 
+// lockForChange makes sure no server is running on the data directory before a command that
+// changes state. The server keeps the state in memory and would never see the change (its next
+// write could even undo it), so the command refuses instead and says what to do.
+func lockForChange(dataDir, command string) func() {
+	if dataDir == "" {
+		dataDir = "./charonsync-data"
+	}
+	release, err := datalock.Hold(dataDir)
+	if errors.Is(err, datalock.ErrBusy) {
+		fmt.Fprintf(os.Stderr, "charonsync %s: charonsync serve is running on this data directory, and it would never see the change.\n"+
+			"Stop the server first (for example `systemctl stop charonsync-v2`), run this command again, then start the server.\n", command)
+		os.Exit(1)
+	}
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "charonsync %s: %v\n", command, err)
+		os.Exit(1)
+	}
+	return release
+}
+
 func runInit(args []string) {
 	fs := flag.NewFlagSet("init", flag.ExitOnError)
 	dataDir := fs.String("data-dir", "./charonsync-data", "path to charonsync data directory")
 	force := fs.Bool("force", false, "regenerate bootstrap secret even if already claimed")
 	host := fs.String("host", "", "address devices use to reach this server (IP or name, optional :port, default port "+tlscert.DefaultPort+"): makes the self signed TLS certificate and prints the link for the first device")
 	_ = fs.Parse(args)
+	defer lockForChange(*dataDir, "init")()
 
 	var hostPort, fingerprint string
 	if *host != "" {
@@ -143,6 +165,17 @@ func runServe(args []string) {
 		fmt.Fprintln(os.Stderr, "charonsync serve: HTTPS is mandatory; run `charonsync init -host <address>` first, or provide -cert and -key, or -behind-tls-proxy on loopback")
 		os.Exit(1)
 	}
+
+	release, err := datalock.Hold(*dataDir)
+	if errors.Is(err, datalock.ErrBusy) {
+		fmt.Fprintln(os.Stderr, "charonsync serve: another charonsync already holds this data directory (is the server already running?)")
+		os.Exit(1)
+	}
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "charonsync serve: %v\n", err)
+		os.Exit(1)
+	}
+	defer release()
 
 	st := openStore(*dataDir)
 	if st.NeedsBootstrapInit() {
@@ -227,6 +260,9 @@ func runDevices(args []string) {
 	dataDir := fs.String("data-dir", "./charonsync-data", "path to charonsync data directory")
 	_ = fs.Parse(rest)
 
+	if action == "revoke" {
+		defer lockForChange(*dataDir, "devices revoke")()
+	}
 	st := openStore(*dataDir)
 	switch action {
 	case "list":
@@ -255,6 +291,7 @@ func runPair(args []string) {
 	dataDir := fs.String("data-dir", "./charonsync-data", "path to charonsync data directory")
 	host := fs.String("host", "", "address devices use to reach this server (IP or name, optional :port): also prints the pairing link with the certificate fingerprint")
 	_ = fs.Parse(args)
+	defer lockForChange(*dataDir, "pair")()
 
 	st := openStore(*dataDir)
 	raw, formatted, exp, err := st.IssuePairingCode("admin-cli")
@@ -285,6 +322,9 @@ func runRevisions(args []string) {
 	dataDir := fs.String("data-dir", "./charonsync-data", "path to charonsync data directory")
 	_ = fs.Parse(rest)
 
+	if action == "restore" {
+		defer lockForChange(*dataDir, "revisions restore")()
+	}
 	st := openStore(*dataDir)
 	switch action {
 	case "list":

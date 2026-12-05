@@ -24,7 +24,7 @@ Charon is licensed under GPL 3.0 (see `LICENSE`). It includes or ships the follo
 
 * Licence: BSD 3 Clause
 * Source: https://pkg.go.dev/golang.org/x/crypto (`golang.org/x/crypto`, version v0.59.0)
-* Use: `argon2` derives the key of `.charonvault` files in `v2/core/vault/` and the sync server. It pulls in `golang.org/x/sys` (BSD 3 Clause).
+* Use: `argon2` derives the key of `.charonvault` files in `v2/core/vault/` and the sync server. It pulls in `golang.org/x/sys` (BSD 3 Clause), which the sync server also uses directly for the lock on its data directory on Windows.
 
 ## Wintun
 
