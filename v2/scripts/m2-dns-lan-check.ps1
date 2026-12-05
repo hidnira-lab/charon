@@ -79,6 +79,20 @@ function Ask([string]$server, [bool]$tcp) {
     return [bool]$r
 }
 
+# One raw TCP connect. 'open', 'error' (refused at once: a local filter or a RST) or 'timeout' (the SYN got no reply).
+function TcpState([string]$server, [int]$port, [int]$wait = 3000) {
+    $c = New-Object Net.Sockets.TcpClient
+    $t0 = Get-Date
+    try {
+        $r = $c.BeginConnect($server, $port, $null, $null)
+        if ($r.AsyncWaitHandle.WaitOne($wait)) { try { $c.EndConnect($r); $s = 'open' } catch { $s = 'error' } } else { $s = 'timeout' }
+    }
+    catch { $s = 'error' }
+    finally { $c.Close() }
+    Info ("raw TCP {0}:{1} {2} after {3} ms" -f $server, $port, $s, [int]((Get-Date) - $t0).TotalMilliseconds)
+    return $s
+}
+
 try {
     Step '1  a resolver on the home network'
     if (@(Get-Process CharonVPN -ErrorAction SilentlyContinue).Count -gt 0) {
@@ -105,6 +119,10 @@ try {
     # Many routers do not speak DNS over TCP. Without an answer here, the TCP check later proves nothing.
     $beforeTcp = Ask $Resolver $true
     Info "the resolver answers over TCP before the connect: $beforeTcp"
+    # A router that does not speak DNS over TCP gives no answer either way. So also record how TCP 53 fails
+    # (a dropped SYN times out, a local filter fails at once) and find a control port on the same host that is open.
+    $base53 = TcpState $Resolver 53
+    $ctlPort = foreach ($p in 23, 22, 80, 443, 8080) { if ((TcpState $Resolver $p 1500) -eq 'open') { $p; break } }
 
     Step '2  connect'
     $c = Probe 'connect' 120
@@ -120,7 +138,13 @@ try {
     $tcp = Ask $Resolver $true
     Check 'UDP 53 to the home resolver gets no answer while connected' (-not $udp)
     if ($beforeTcp) { Check 'TCP 53 to the home resolver gets no answer while connected' (-not $tcp) }
-    else { Info 'TCP 53: NOT PROVEN (this resolver gave no TCP answer before the connect either)' }
+    else {
+        # Proof without a TCP answer: 53 timed out before (SYN dropped by the router), now fails at once (a local
+        # filter), while the control port on the same host still connects (the LAN permit works, only 53 is shut).
+        $a53 = TcpState $Resolver 53
+        $aCtl = if ($ctlPort) { TcpState $Resolver $ctlPort } else { 'none' }
+        Check 'TCP 53 to the home resolver is shut by a local filter, a control port on the same host still connects' (($base53 -eq 'timeout') -and ($a53 -eq 'error') -and ($aCtl -eq 'open')) "before $base53, now $a53, control port $ctlPort $aCtl"
+    }
 
     Step '4  the system resolver still works'
     $t0 = Get-Date
