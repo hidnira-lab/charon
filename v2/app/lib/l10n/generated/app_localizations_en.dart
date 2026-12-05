@@ -3371,6 +3371,10 @@ class AppLocalizationsEn extends AppLocalizations {
       'Couldn\'t read or write that file. Nothing was changed.';
 
   @override
+  String get syncTextStorageFailed =>
+      'Couldn\'t save the pairing key on this device. Ask for a new pairing code and try again.';
+
+  @override
   String get dlgAddKicker => 'SERVERS · ADD';
 
   @override

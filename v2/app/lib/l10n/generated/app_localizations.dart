@@ -5848,6 +5848,12 @@ abstract class AppLocalizations {
   /// **'Couldn\'t read or write that file. Nothing was changed.'**
   String get syncTextFileFailed;
 
+  /// Sync note text when the server accepted this device but the device could not keep its token. Not on the Design board: written for the generic SYNC FAILED note.
+  ///
+  /// In en, this message translates to:
+  /// **'Couldn\'t save the pairing key on this device. Ask for a new pairing code and try again.'**
+  String get syncTextStorageFailed;
+
   /// Dialog text.
   ///
   /// In en, this message translates to:

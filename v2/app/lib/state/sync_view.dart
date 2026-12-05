@@ -108,6 +108,7 @@ SyncNote _errorNote(AppLocalizations l10n, SyncController sync) {
     SyncErrorReason.unauthorized => warn(l10n.syncTagFailed, l10n.syncTextUnauthorized),
     SyncErrorReason.vaultTooLarge => warn(l10n.syncTagFailed, l10n.syncTextTooLarge),
     SyncErrorReason.fileFailed => warn(l10n.syncTagFailed, l10n.syncTextFileFailed),
+    SyncErrorReason.storageFailed => warn(l10n.syncTagFailed, l10n.syncTextStorageFailed),
     null => warn(l10n.syncTagFailed, sync.errorMessage ?? ''),
   };
 }

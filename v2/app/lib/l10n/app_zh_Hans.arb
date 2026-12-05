@@ -982,6 +982,7 @@
   "syncTextUnauthorized": "这台设备已不再与同步服务器配对。",
   "syncTextTooLarge": "保险库超过了 1 MiB 的上限。",
   "syncTextFileFailed": "无法读取或写入该文件。没有任何改动。",
+  "syncTextStorageFailed": "无法在这台设备上保存配对密钥。请重新获取配对码后再试。",
   "dlgAddKicker": "服务器 · 添加",
   "dlgAddTitle": "添加服务器",
   "dlgAddHint": "最后添加 · 点使用之前不会有变化",

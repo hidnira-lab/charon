@@ -2303,6 +2303,8 @@
   "@syncTextTooLarge": {"description": "Sync note text."},
   "syncTextFileFailed": "Couldn't read or write that file. Nothing was changed.",
   "@syncTextFileFailed": {"description": "Sync note text when the backup file cannot be written or read."},
+  "syncTextStorageFailed": "Couldn't save the pairing key on this device. Ask for a new pairing code and try again.",
+  "@syncTextStorageFailed": {"description": "Sync note text when the server accepted this device but the device could not keep its token. Not on the Design board: written for the generic SYNC FAILED note."},
   "dlgAddKicker": "SERVERS · ADD",
   "@dlgAddKicker": { "description": "Dialog text." },
   "dlgAddTitle": "Add a server",

@@ -3167,6 +3167,9 @@ class AppLocalizationsZh extends AppLocalizations {
   String get syncTextFileFailed => '无法读取或写入该文件。没有任何改动。';
 
   @override
+  String get syncTextStorageFailed => '无法在这台设备上保存配对密钥。请重新获取配对码后再试。';
+
+  @override
   String get dlgAddKicker => '服务器 · 添加';
 
   @override
@@ -8691,6 +8694,9 @@ class AppLocalizationsZhHans extends AppLocalizationsZh {
 
   @override
   String get syncTextFileFailed => '无法读取或写入该文件。没有任何改动。';
+
+  @override
+  String get syncTextStorageFailed => '无法在这台设备上保存配对密钥。请重新获取配对码后再试。';
 
   @override
   String get dlgAddKicker => '服务器 · 添加';

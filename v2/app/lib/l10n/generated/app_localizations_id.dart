@@ -3351,6 +3351,10 @@ class AppLocalizationsId extends AppLocalizations {
       'Tidak bisa membaca atau menulis file itu. Tidak ada yang berubah.';
 
   @override
+  String get syncTextStorageFailed =>
+      'Kunci pasangan tidak bisa disimpan di perangkat ini. Minta kode pasangan baru lalu coba lagi.';
+
+  @override
   String get dlgAddKicker => 'SERVER · TAMBAH';
 
   @override

@@ -38,6 +38,10 @@ enum SyncErrorReason {
 
   /// The backup file could not be written or read (permission, disk, file in use).
   fileFailed,
+
+  /// The server accepted this device, but the device could not keep its token (the secure
+  /// storage did not answer). The pairing is not kept and needs a new code.
+  storageFailed,
 }
 
 enum SyncConflictChoice {
@@ -74,6 +78,8 @@ String syncErrorAmberMessage(SyncErrorReason reason) {
       return 'Vault exceeds the 1 MiB maximum size.';
     case SyncErrorReason.fileFailed:
       return "Couldn't read or write that file. Nothing was changed.";
+    case SyncErrorReason.storageFailed:
+      return "Couldn't save the pairing key on this device. Ask for a new pairing code and try again.";
   }
 }
 
@@ -160,12 +166,19 @@ class SyncServerClient {
     required String baseUrl,
     this.allowLoopbackHttpForTests = false,
     String? pin,
+    this.requestTimeout = const Duration(seconds: 30),
     HttpClient? httpClient,
   })  : baseUri = _validateAndNormalizeBaseUrl(
           baseUrl,
           allowLoopbackHttpForTests: allowLoopbackHttpForTests,
         ),
-        _http = httpClient ?? (pin == null ? HttpClient() : pinnedHttpClient(pin));
+        _http = httpClient ?? (pin == null ? HttpClient() : pinnedHttpClient(pin)) {
+    _http.connectionTimeout = requestTimeout;
+  }
+
+  /// How long each step of a request may take (the connection, the send, the answer). A path
+  /// that drops packets halfway would otherwise leave the app waiting for ever.
+  final Duration requestTimeout;
 
   final Uri baseUri;
   final bool allowLoopbackHttpForTests;
@@ -422,7 +435,7 @@ class SyncServerClient {
     String? token,
   }) async {
     try {
-      final req = await _http.openUrl(method, _endpoint(path));
+      final req = await _http.openUrl(method, _endpoint(path)).timeout(requestTimeout);
       if (token != null && token.isNotEmpty) {
         req.headers.set(HttpHeaders.authorizationHeader, 'Bearer $token');
       }
@@ -437,12 +450,16 @@ class SyncServerClient {
         SyncErrorReason.serverUnreachable,
         e.message,
       );
+    } on TimeoutException {
+      throw SyncServerException(SyncErrorReason.serverUnreachable, 'The server did not answer in time.');
     }
   }
 
   Future<HttpClientResponse> _sendRequest(HttpClientRequest req) async {
     try {
-      return await req.close();
+      return await req.close().timeout(requestTimeout);
+    } on TimeoutException {
+      throw SyncServerException(SyncErrorReason.serverUnreachable, 'The server did not answer in time.');
     } on HandshakeException catch (e) {
       throw SyncServerException(
         SyncErrorReason.certificateInvalid,
@@ -458,8 +475,17 @@ class SyncServerClient {
 
   Future<Uint8List> _readResponseBytes(HttpClientResponse resp) async {
     final builder = BytesBuilder(copy: false);
-    await for (final chunk in resp) {
-      builder.add(chunk);
+    try {
+      // The limit is for the whole body, so a slow drip cannot keep the app waiting either.
+      await (() async {
+        await for (final chunk in resp) {
+          builder.add(chunk);
+        }
+      })().timeout(requestTimeout);
+    } on TimeoutException {
+      throw SyncServerException(SyncErrorReason.serverUnreachable, 'The server did not answer in time.');
+    } on SocketException catch (e) {
+      throw SyncServerException(SyncErrorReason.serverUnreachable, e.message);
     }
     return builder.takeBytes();
   }
@@ -736,7 +762,7 @@ class SyncController extends ChangeNotifier {
         bootstrapSecret: bootstrapSecret,
         deviceName: deviceName,
       );
-      await _tokenStore.writeToken(res.token);
+      await _keepToken(res.token);
       _serverClient?.close();
       _serverClient = client;
       _serverUrl = serverUrl.trim();
@@ -788,7 +814,7 @@ class SyncController extends ChangeNotifier {
         code: code,
         deviceName: deviceName,
       );
-      await _tokenStore.writeToken(res.token);
+      await _keepToken(res.token);
       _serverClient?.close();
       _serverClient = client;
       _serverUrl = serverUrl.trim();
@@ -801,6 +827,17 @@ class SyncController extends ChangeNotifier {
     } on SyncServerException catch (e) {
       _setError(e.reason);
       return false;
+    }
+  }
+
+  /// Keeps the device token in the secure storage. When that fails (on Android the native side
+  /// may not answer) the server already counts this device as paired, so say so as an error
+  /// that ends the busy state instead of letting the failure escape.
+  Future<void> _keepToken(String token) async {
+    try {
+      await _tokenStore.writeToken(token);
+    } catch (e) {
+      throw SyncServerException(SyncErrorReason.storageFailed, 'The token could not be saved: $e');
     }
   }
 

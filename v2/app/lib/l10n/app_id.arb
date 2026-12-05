@@ -981,6 +981,7 @@
   "syncTextUnauthorized": "Perangkat ini tidak lagi dipasangkan dengan server sync.",
   "syncTextTooLarge": "Vault melebihi ukuran maksimum 1 MiB.",
   "syncTextFileFailed": "Tidak bisa membaca atau menulis file itu. Tidak ada yang berubah.",
+  "syncTextStorageFailed": "Kunci pasangan tidak bisa disimpan di perangkat ini. Minta kode pasangan baru lalu coba lagi.",
   "dlgAddKicker": "SERVER · TAMBAH",
   "dlgAddTitle": "Tambah server",
   "dlgAddHint": "ditambahkan terakhir · tidak ada yang berubah sampai kamu Pakai",
