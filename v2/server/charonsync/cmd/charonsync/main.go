@@ -12,12 +12,14 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strconv"
 	"syscall"
 	"time"
 
 	"github.com/hidnira-lab/charon/server/charonsync/server"
 	"github.com/hidnira-lab/charon/server/charonsync/store"
+	"github.com/hidnira-lab/charon/server/charonsync/tlscert"
 )
 
 func main() {
@@ -52,12 +54,13 @@ func usage() {
 	fmt.Fprintln(os.Stderr, `Usage: charonsync <command> [flags]
 
 Commands:
-  init                       Generate or regenerate the one-time bootstrap secret
+  init [-host H[:PORT]]      Generate or regenerate the one-time bootstrap secret; with -host also
+                             make the TLS certificate and print the link for the first device
   serve                      Start the charonsync HTTPS server
   status                     Print vault and device summary
   devices list               List enrolled devices
   devices revoke <device-id> Revoke a device token
-  pair                       Print a fresh 8-character recovery pairing code
+  pair [-host H[:PORT]]      Print a fresh 8-character recovery pairing code (and its link with -host)
   revisions list             List retained vault revisions (up to 5)
   revisions restore <n>      Restore retained revision <n> as the new head`)
 }
@@ -78,7 +81,23 @@ func runInit(args []string) {
 	fs := flag.NewFlagSet("init", flag.ExitOnError)
 	dataDir := fs.String("data-dir", "./charonsync-data", "path to charonsync data directory")
 	force := fs.Bool("force", false, "regenerate bootstrap secret even if already claimed")
+	host := fs.String("host", "", "address devices use to reach this server (IP or name, optional :port, default port "+tlscert.DefaultPort+"): makes the self signed TLS certificate and prints the link for the first device")
 	_ = fs.Parse(args)
+
+	var hostPort, fingerprint string
+	if *host != "" {
+		var h string
+		h, hostPort = tlscert.SplitHost(*host)
+		if _, err := tlscert.Ensure(*dataDir, h, time.Now()); err != nil {
+			fmt.Fprintf(os.Stderr, "charonsync init: TLS certificate: %v\n", err)
+			os.Exit(1)
+		}
+		var err error
+		if fingerprint, err = tlscert.Fingerprint(filepath.Join(*dataDir, tlscert.CertFile)); err != nil {
+			fmt.Fprintf(os.Stderr, "charonsync init: %v\n", err)
+			os.Exit(1)
+		}
+	}
 
 	st := openStore(*dataDir)
 	secret, err := st.InitBootstrapSecret(*force)
@@ -87,6 +106,9 @@ func runInit(args []string) {
 		os.Exit(1)
 	}
 	fmt.Printf("CHARONSYNC_BOOTSTRAP_SECRET=%s\n", secret)
+	if fingerprint != "" {
+		fmt.Printf("CERT_SHA256=%s\nFIRST_DEVICE_LINK=%s\n", fingerprint, tlscert.Link(hostPort, secret, fingerprint))
+	}
 }
 
 func runServe(args []string) {
@@ -108,8 +130,17 @@ func runServe(args []string) {
 		fmt.Fprintln(os.Stderr, "charonsync serve: refusing to bind port 443 because Reality uses port 443 (pass -allow-port-443 only on a separate host)")
 		os.Exit(1)
 	}
+	if !*behindProxy && *certFile == "" && *keyFile == "" {
+		// The certificate that `charonsync init -host` made, when it is in the data directory.
+		c, k := filepath.Join(*dataDir, tlscert.CertFile), filepath.Join(*dataDir, tlscert.KeyFile)
+		if _, errC := os.Stat(c); errC == nil {
+			if _, errK := os.Stat(k); errK == nil {
+				*certFile, *keyFile = c, k
+			}
+		}
+	}
 	if !*behindProxy && (*certFile == "" || *keyFile == "") {
-		fmt.Fprintln(os.Stderr, "charonsync serve: HTTPS is mandatory; provide -cert and -key, or -behind-tls-proxy on loopback")
+		fmt.Fprintln(os.Stderr, "charonsync serve: HTTPS is mandatory; run `charonsync init -host <address>` first, or provide -cert and -key, or -behind-tls-proxy on loopback")
 		os.Exit(1)
 	}
 
@@ -145,6 +176,9 @@ func runServe(args []string) {
 		},
 	}
 
+	if fp, err := tlscert.Fingerprint(*certFile); err == nil && !*behindProxy {
+		fmt.Fprintf(os.Stderr, "charonsync: certificate SHA-256 %s\n", fp)
+	}
 	fmt.Fprintf(os.Stderr, "charonsync: listening on %s\n", ln.Addr().String())
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -177,6 +211,9 @@ func runStatus(args []string) {
 	sum := st.Status()
 	fmt.Printf("claimed: %v\ncurrent_revision: %d\ndevices: %d\nretained_revisions: %d\n",
 		sum.Claimed, sum.CurrentRevision, sum.DeviceCount, sum.RetainedRevisions)
+	if fp, err := tlscert.Fingerprint(filepath.Join(*dataDir, tlscert.CertFile)); err == nil {
+		fmt.Printf("cert_sha256: %s\n", fp)
+	}
 }
 
 func runDevices(args []string) {
@@ -216,15 +253,25 @@ func runDevices(args []string) {
 func runPair(args []string) {
 	fs := flag.NewFlagSet("pair", flag.ExitOnError)
 	dataDir := fs.String("data-dir", "./charonsync-data", "path to charonsync data directory")
+	host := fs.String("host", "", "address devices use to reach this server (IP or name, optional :port): also prints the pairing link with the certificate fingerprint")
 	_ = fs.Parse(args)
 
 	st := openStore(*dataDir)
-	_, formatted, exp, err := st.IssuePairingCode("admin-cli")
+	raw, formatted, exp, err := st.IssuePairingCode("admin-cli")
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "charonsync pair: %v\n", err)
 		os.Exit(1)
 	}
 	fmt.Printf("PAIRING_CODE=%s (expires_at_ms=%d)\n", formatted, exp)
+	if *host != "" {
+		fp, err := tlscert.Fingerprint(filepath.Join(*dataDir, tlscert.CertFile))
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "charonsync pair: no certificate to put in the link (run `charonsync init -host` first): %v\n", err)
+			os.Exit(1)
+		}
+		_, hostPort := tlscert.SplitHost(*host)
+		fmt.Printf("PAIRING_LINK=%s\n", tlscert.Link(hostPort, raw, fp))
+	}
 }
 
 func runRevisions(args []string) {
