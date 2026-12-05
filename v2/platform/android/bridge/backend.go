@@ -116,11 +116,7 @@ func (b *XrayTunBackend) Stop() error {
 }
 
 func (b *XrayTunBackend) ReadStats(_ string) (*TrafficBytes, error) {
-	path := b.ProcNetDevPath
-	if path == "" {
-		path = "/proc/net/dev"
-	}
-	return trafficFromProc(path)
+	return readTraffic(b.ProcNetDevPath)
 }
 
 // Tun2SocksBackend is the prepared fallback Android TunnelBackend (CORE2) that
@@ -189,11 +185,29 @@ func (b *Tun2SocksBackend) Stop() error {
 }
 
 func (b *Tun2SocksBackend) ReadStats(_ string) (*TrafficBytes, error) {
-	path := b.ProcNetDevPath
-	if path == "" {
-		path = "/proc/net/dev"
+	return readTraffic(b.ProcNetDevPath)
+}
+
+// xrayTraffic reports the bytes that the Xray running in this process has carried through
+// the server so far, or ok false when no instance runs. The Android build sets it. Android
+// does not let an app read /proc/net/dev (SELinux denies it), so the counters of Xray itself
+// are the only source there; the file stays as the source for host tests.
+var xrayTraffic func() (in, out int64, ok bool)
+
+// readTraffic is what every backend's ReadStats does: ask Xray when this build can, and read
+// the proc file otherwise.
+func readTraffic(procPath string) (*TrafficBytes, error) {
+	if xrayTraffic != nil {
+		in, out, ok := xrayTraffic()
+		if !ok {
+			return nil, errors.New("no running Xray to read byte counts from")
+		}
+		return &TrafficBytes{In: in, Out: out}, nil
 	}
-	return trafficFromProc(path)
+	if procPath == "" {
+		procPath = "/proc/net/dev"
+	}
+	return trafficFromProc(procPath)
 }
 
 func trafficFromProc(path string) (*TrafficBytes, error) {

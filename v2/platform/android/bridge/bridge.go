@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -75,6 +77,15 @@ type CoreBridge struct {
 	stopped bool
 	lastIn  uint64
 	lastOut uint64
+	// haveBase is false until the first sample of a session has been taken.
+	haveBase bool
+
+	// latencyEvery is how often the latency of the server is measured while Up, and
+	// latencyDial how the connect is made (a socket kept out of the tunnel). Fields so that
+	// tests can use a short interval and a fake server.
+	latencyEvery time.Duration
+	latencyDial  func(ctx context.Context, network, addr string) (net.Conn, error)
+	probeCancel  context.CancelFunc
 }
 
 // NewCoreBridge creates a CoreBridge using the default XrayTunBackend (CORE2).
@@ -128,6 +139,8 @@ func NewCoreBridgeWithBackend(dataDir string, host NativeHost, backend TunnelBac
 		stopCh:         make(chan struct{}),
 	}
 	b.verifier = verifierFor(b)
+	b.latencyEvery = 5 * time.Second
+	b.latencyDial = b.protectedDial
 
 	b.drv = driver.New(cfg, saved, driver.Deps{
 		Gate:          gate,
@@ -182,7 +195,26 @@ func (b *CoreBridge) Start(alwaysOnBoot bool) (err error) {
 	}
 
 	go b.backgroundLoop()
+	b.startLatencyProbe()
 	return nil
+}
+
+// startLatencyProbe measures the latency of the server every few seconds while Up. The connect
+// goes through latencyDial, which keeps its socket out of the tunnel, so the number is the
+// link to the server and not a trip through the tunnel itself.
+func (b *CoreBridge) startLatencyProbe() {
+	ctx, cancel := context.WithCancel(context.Background())
+	b.mu.Lock()
+	if b.probeCancel != nil {
+		b.probeCancel()
+	}
+	b.probeCancel = cancel
+	every, dial := b.latencyEvery, b.latencyDial
+	b.mu.Unlock()
+	go b.drv.ProbeLatency(ctx, every, func(ctx context.Context, srv *charonv1.Server) uint32 {
+		endpoint := net.JoinHostPort(strings.TrimSpace(srv.GetAddress()), strconv.Itoa(int(srv.GetPort())))
+		return verify.TCPLatency(ctx, dial, endpoint, 3*time.Second)
+	})
 }
 
 // Stop halts background tickers, stops the tunnel backend, and disarms the TUN gate.
@@ -197,6 +229,9 @@ func (b *CoreBridge) Stop() (err error) {
 	if !b.stopped {
 		b.stopped = true
 		close(b.stopCh)
+	}
+	if b.probeCancel != nil {
+		b.probeCancel()
 	}
 	b.clearLogSubLocked()
 	b.mu.Unlock()
@@ -575,32 +610,44 @@ func (b *CoreBridge) sampleStatsAndLogs() {
 
 	st := b.drv.Status()
 	if st.GetPhase() != charonv1.Phase_PHASE_UP || st.GetActiveServerId() == "" {
+		// Nothing is counted now, and the baseline is kept: Xray goes on running while a
+		// session is checked again after a network change, and what it carried in between is
+		// counted by the first sample once Up again. Forgetting the baseline here counted the
+		// whole session a second time on every such check.
 		return
 	}
-	tb, err := b.backend.ReadStats(st.GetActiveServerId())
+	activeID := st.GetActiveServerId()
+	tb, err := b.backend.ReadStats(activeID)
 	if err != nil {
 		return
 	}
-	inB, outB := tb.In, tb.Out
-	uIn, uOut := uint64(0), uint64(0)
-	if inB > 0 {
-		uIn = uint64(inB)
+	var curIn, curOut uint64
+	if tb.In > 0 {
+		curIn = uint64(tb.In)
 	}
-	if outB > 0 {
-		uOut = uint64(outB)
+	if tb.Out > 0 {
+		curOut = uint64(tb.Out)
 	}
 
+	// What is new since the last sample. The first sample of a session, and a counter that
+	// went back to zero (Xray was restarted by a retry), count whatever the counter shows as
+	// new traffic, but are no speed.
 	b.mu.Lock()
-	var downBps, upBps uint64
-	if uIn >= b.lastIn {
-		downBps = (uIn - b.lastIn) * 8
+	restarted := !b.haveBase || curIn < b.lastIn || curOut < b.lastOut
+	var deltaIn, deltaOut uint64
+	if restarted {
+		deltaIn, deltaOut = curIn, curOut
+	} else {
+		deltaIn, deltaOut = curIn-b.lastIn, curOut-b.lastOut
 	}
-	if uOut >= b.lastOut {
-		upBps = (uOut - b.lastOut) * 8
-	}
-	b.lastIn = uIn
-	b.lastOut = uOut
+	b.haveBase, b.lastIn, b.lastOut = true, curIn, curOut
 	b.mu.Unlock()
+
+	var downBps, upBps uint64
+	if !restarted {
+		// One sample a second.
+		downBps, upBps = deltaIn*8, deltaOut*8
+	}
 
 	if wantTp {
 		b.emitEvent(&charonv1.Event{
@@ -612,6 +659,40 @@ func (b *CoreBridge) sampleStatsAndLogs() {
 				},
 			},
 		})
+	}
+	if deltaIn > 0 || deltaOut > 0 {
+		b.countQuota(activeID, deltaIn, deltaOut)
+	}
+}
+
+// resetTrafficBase forgets the byte counts of the Xray that ran before. It is called when a new
+// Xray starts: its counters begin at zero, and everything they show is new traffic.
+func (b *CoreBridge) resetTrafficBase() {
+	b.mu.Lock()
+	b.haveBase, b.lastIn, b.lastOut = false, 0, 0
+	b.mu.Unlock()
+}
+
+// countQuota adds traffic to the quota of the active server and tells the UI and the state
+// machine, the same way the Windows service does. Without it the monthly quota never moved
+// on Android.
+func (b *CoreBridge) countQuota(serverID string, deltaIn, deltaOut uint64) {
+	for _, sv := range b.drv.Config().GetServers() {
+		if sv.GetId() != serverID {
+			continue
+		}
+		q := b.quotaTracker.AddDelta(sv, deltaIn, deltaOut, time.Now().UnixMilli())
+		if q == nil {
+			return
+		}
+		_ = b.store.SaveQuotas(b.quotaTracker.Snapshot())
+		(&androidNotifier{bridge: b}).NotifyQuota(q)
+		b.drv.HandleEvent(machine.Event{
+			Type:         machine.QuotaUpdated,
+			ServerID:     serverID,
+			CountedBytes: q.GetCountedBytes(),
+		})
+		return
 	}
 }
 
@@ -791,6 +872,7 @@ func (r *androidTunnelRunner) Start(server *charonv1.Server, cfg *charonv1.Confi
 
 	socksPort := pickSocksPort()
 	r.bridge.socksPort.Store(int32(socksPort))
+	r.bridge.resetTrafficBase()
 
 	rawJSON, err := xrayconfig.Build(server, cfg, xrayconfig.Options{
 		TUNName:       "charon0",

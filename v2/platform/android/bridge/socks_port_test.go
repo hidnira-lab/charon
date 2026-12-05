@@ -7,6 +7,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	charonv1 "github.com/hidnira-lab/charon/core/gen/charonv1"
 )
 
 // recordingBackend is a TunnelBackend that only remembers how it was started.
@@ -87,6 +89,9 @@ func TestSocksPortIsChosenFreeAndUsedEverywhere(t *testing.T) {
 	if got, want := cb.socksAddr(), fmt.Sprintf("127.0.0.1:%d", port); got != want {
 		t.Errorf("the verifier dials %s, want %s", got, want)
 	}
+	// Connect is still writing its state to the data folder: end only when it is done, or the
+	// folder cannot be removed ("directory is not empty").
+	waitPhase(t, cb, charonv1.Phase_PHASE_UP)
 }
 
 func TestSocksAddrFallsBackToTheDefaultBeforeAnySession(t *testing.T) {
