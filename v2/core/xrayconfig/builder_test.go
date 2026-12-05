@@ -331,3 +331,62 @@ func TestTUNRoutesIPv6OnlyWhenNeeded(t *testing.T) {
 		}
 	}
 }
+
+type routeRule struct {
+	InboundTag  []string `json:"inboundTag"`
+	OutboundTag string   `json:"outboundTag"`
+	Network     string   `json:"network"`
+}
+
+func routeRules(t *testing.T, raw []byte) []routeRule {
+	t.Helper()
+	var root struct {
+		Routing struct {
+			Rules []routeRule `json:"rules"`
+		} `json:"routing"`
+	}
+	if err := json.Unmarshal(raw, &root); err != nil {
+		t.Fatal(err)
+	}
+	return root.Routing.Rules
+}
+
+// The verification probe enters through the SOCKS inbound and has to prove the way through
+// the server. In Only listed mode the last rule sends everything unlisted direct, so a probe
+// to an address nobody listed would test the home network instead of the server, and time
+// out where that address is blocked. No split rule may take the probe, in either mode.
+func TestProbeGoesThroughTheProxyInEverySplitMode(t *testing.T) {
+	for _, mode := range []charonv1.SplitMode{charonv1.SplitMode_SPLIT_ALL_EXCEPT_LISTED, charonv1.SplitMode_SPLIT_ONLY_LISTED} {
+		cfg := sampleConfig()
+		cfg.Split = &charonv1.SplitTunnel{Mode: mode}
+		raw, err := Build(cfg.GetServers()[0], cfg, Options{SocksPort: 10808})
+		if err != nil {
+			t.Fatal(err)
+		}
+		rules := routeRules(t, raw)
+		if len(rules) == 0 || !slices.Equal(rules[0].InboundTag, []string{"socks-in"}) || rules[0].OutboundTag != "proxy" {
+			t.Errorf("mode %v: first rule is %+v, want the socks-in probe sent to proxy", mode, rules[0])
+		}
+	}
+}
+
+// On Android the VpnService already did the splitting: only the listed apps and routes enter
+// the TUN. So in Only listed mode everything that reaches Xray from the TUN is meant for the
+// tunnel. A rule list with only apps has no domain or IP rule, and the catch all "direct"
+// of the desktop would send those apps out the same way they would go without Charon.
+func TestAndroidOnlyListedSendsWhatEntersTheTunToTheProxy(t *testing.T) {
+	cfg := sampleConfig()
+	cfg.Split = &charonv1.SplitTunnel{
+		Mode:       charonv1.SplitMode_SPLIT_ONLY_LISTED,
+		OnlyListed: []*charonv1.Rule{{Kind: charonv1.RuleKind_RULE_APP, Value: "com.example.app"}},
+	}
+	raw, err := Build(cfg.GetServers()[0], cfg, Options{Android: true, AllowAppRules: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rules := routeRules(t, raw)
+	last := rules[len(rules)-1]
+	if last.Network != "tcp,udp" || last.OutboundTag != "proxy" {
+		t.Errorf("last rule = %+v, want the catch all (tcp,udp) sent to proxy", last)
+	}
+}

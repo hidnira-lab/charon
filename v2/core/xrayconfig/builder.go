@@ -248,6 +248,16 @@ func Build(server *charonv1.Server, cfg *charonv1.Config, opts Options) ([]byte,
 		})
 	}
 
+	// The verification probe has to cross the server in every split mode. Without this rule
+	// Only listed sends it direct, and the probe tests the home network instead.
+	if opts.SocksPort > 0 {
+		rules = append(rules, map[string]any{
+			"type":        "field",
+			"inboundTag":  []string{"socks-in"},
+			"outboundTag": "proxy",
+		})
+	}
+
 	// Loopback always goes direct.
 	rules = append(rules, map[string]any{
 		"type":        "field",
@@ -294,10 +304,17 @@ func Build(server *charonv1.Server, cfg *charonv1.Config, opts Options) ([]byte,
 				"outboundTag": "proxy",
 			})
 		}
+		// On Android the VpnService only lets the listed apps and routes into the TUN,
+		// so what reaches Xray from it is all meant for the tunnel. App rules have no
+		// domain or IP form that could match here.
+		rest := "direct"
+		if opts.Android {
+			rest = "proxy"
+		}
 		rules = append(rules, map[string]any{
 			"type":        "field",
 			"network":     "tcp,udp",
-			"outboundTag": "direct",
+			"outboundTag": rest,
 		})
 	} else {
 		// Default is SPLIT_ALL_EXCEPT_LISTED.

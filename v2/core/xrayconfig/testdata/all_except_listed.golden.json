@@ -123,6 +123,13 @@
         "type": "field"
       },
       {
+        "inboundTag": [
+          "socks-in"
+        ],
+        "outboundTag": "proxy",
+        "type": "field"
+      },
+      {
         "ip": [
           "127.0.0.0/8",
           "::1/128"
