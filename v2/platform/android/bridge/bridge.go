@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -68,6 +69,7 @@ type CoreBridge struct {
 	serviceVersion string
 	xrayVersion    string
 	verifier       driver.Verifier
+	socksPort      atomic.Int32 // loopback port of the SOCKS inbound of this session, 0 before one starts
 
 	stopCh  chan struct{}
 	stopped bool
@@ -787,9 +789,12 @@ func (r *androidTunnelRunner) Start(server *charonv1.Server, cfg *charonv1.Confi
 		return err
 	}
 
+	socksPort := pickSocksPort()
+	r.bridge.socksPort.Store(int32(socksPort))
+
 	rawJSON, err := xrayconfig.Build(server, cfg, xrayconfig.Options{
 		TUNName:       "charon0",
-		SocksPort:     defaultSocksPort,
+		SocksPort:     uint16(socksPort),
 		AllowAppRules: true,
 		Android:       true,
 	})
@@ -802,7 +807,7 @@ func (r *androidTunnelRunner) Start(server *charonv1.Server, cfg *charonv1.Confi
 		return err
 	}
 
-	if err := r.bridge.backend.Start(fd, rawJSON, defaultSocksPort, r.bridge.host); err != nil {
+	if err := r.bridge.backend.Start(fd, rawJSON, socksPort, r.bridge.host); err != nil {
 		r.bridge.coreLogs.Append(charonv1.LogLevel_LOG_LEVEL_ERROR, "TunnelBackend start failed: "+err.Error(), time.Now().UnixMilli())
 		go r.bridge.drv.HandleEvent(machine.Event{
 			Type:   machine.XrayExited,
@@ -858,16 +863,45 @@ const egressURL = "https://1.1.1.1/cdn-cgi/trace"
 // newTunnelVerifier is the same four step check as Windows. Checks 2 to 4 go through
 // the local SOCKS inbound of Xray, so they only pass when the tunnel really carries
 // traffic. Check 1 reaches the server itself, so its socket is protected from the TUN.
-func newTunnelVerifier(b *CoreBridge) driver.Verifier {
+func newTunnelVerifier(b *CoreBridge) driver.Verifier { return tunnelVerifier{b} }
+
+// tunnelVerifier builds the check for each run, because the SOCKS port belongs to the
+// session that is being verified and is not known when the bridge is created.
+type tunnelVerifier struct{ b *CoreBridge }
+
+func (t tunnelVerifier) Verify(ctx context.Context, server *charonv1.Server, cfg *charonv1.Config) (string, uint32, charonv1.FailureReason) {
+	b := t.b
 	return verify.New(verify.Options{
-		SocksAddr:  fmt.Sprintf("127.0.0.1:%d", defaultSocksPort),
+		SocksAddr:  b.socksAddr(),
 		EgressURL:  egressURL,
 		DialServer: b.protectedDial,
 		Ping:       b.protectedPing,
 		Log: func(msg string) {
 			b.coreLogs.Append(charonv1.LogLevel_LOG_LEVEL_WARN, msg, time.Now().UnixMilli())
 		},
-	})
+	}).Verify(ctx, server, cfg)
+}
+
+// pickSocksPort asks the OS for a free loopback port for the SOCKS inbound that the
+// verification goes through. A fixed port collided with other proxy apps on the phone: when
+// one held it, Xray could not bind it and the connect failed. The port is free when picked;
+// there is a short gap before Xray binds it.
+func pickSocksPort() int {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return defaultSocksPort
+	}
+	defer ln.Close()
+	return ln.Addr().(*net.TCPAddr).Port
+}
+
+// socksAddr is where the verification dials the SOCKS inbound of the running session.
+func (b *CoreBridge) socksAddr() string {
+	port := int(b.socksPort.Load())
+	if port == 0 {
+		port = defaultSocksPort
+	}
+	return fmt.Sprintf("127.0.0.1:%d", port)
 }
 
 // protectedDial dials with VpnService.protect() applied before connect, so the socket
