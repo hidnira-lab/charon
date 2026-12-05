@@ -103,7 +103,7 @@ class _PairingCodeDialogState extends State<PairingCodeDialog> {
   Future<void> _copyLink() async {
     final t = _ticket;
     if (t == null || _expired) return;
-    await Clipboard.setData(ClipboardData(text: pairingLink(_c.sync.serverUrl, t.rawCode)));
+    await Clipboard.setData(ClipboardData(text: pairingLink(_c.sync.serverUrl, t.rawCode, pin: _c.sync.pin)));
     if (mounted) setState(() => _copied = true);
   }
 

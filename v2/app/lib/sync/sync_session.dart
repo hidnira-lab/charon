@@ -1,6 +1,8 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'cert_pin.dart';
+
 /// What a paired device remembers about its sync server between launches: where the
 /// server is, the name this device gave itself, and the highest vault revision it has
 /// seen. The last one is what lets a rolled back server be noticed after a restart too.
@@ -8,11 +10,15 @@ import 'dart:io';
 /// The device token is NOT here. It stays in the operating system's secure storage
 /// (`TokenStore`), so this file holds nothing that lets anybody talk to the server.
 class SyncSession {
-  const SyncSession({required this.serverUrl, required this.deviceName, required this.lastSeenRevision});
+  const SyncSession({required this.serverUrl, required this.deviceName, required this.lastSeenRevision, this.pin});
 
   final String serverUrl;
   final String deviceName;
   final int lastSeenRevision;
+
+  /// The fingerprint of the certificate this server must show, or null when the system
+  /// decides whom to trust (a server with a name and an ordinary certificate).
+  final String? pin;
 
   /// The format of the file, so a later version can read an older one.
   static const format = 1;
@@ -22,6 +28,7 @@ class SyncSession {
         'serverUrl': serverUrl,
         'deviceName': deviceName,
         'lastSeenRevision': lastSeenRevision,
+        'pin': ?pin,
       };
 
   /// Reads what [toJson] wrote. Null when there is no usable server address, since a
@@ -36,6 +43,9 @@ class SyncSession {
       serverUrl: url,
       deviceName: name is String && name.length <= 80 ? name : '',
       lastSeenRevision: rev is int && rev >= 0 ? rev : 0,
+      // A pin that is not a pin is dropped, which makes the certificate fail the system's
+      // check: the safe side.
+      pin: normalizePin(json['pin'] is String ? json['pin'] as String : null),
     );
   }
 }

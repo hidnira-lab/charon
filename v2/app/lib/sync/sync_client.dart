@@ -7,6 +7,7 @@ import 'package:fixnum/fixnum.dart';
 import 'package:flutter/material.dart';
 
 import '../gen/charon/v1/charon.pb.dart';
+import 'cert_pin.dart';
 import 'sync_session.dart';
 import 'token_store.dart';
 import 'vault_codec.dart';
@@ -132,7 +133,7 @@ class SyncPairingTicket {
   final String rawCode;
   final int expiresAtMs;
 
-  String qrUri(String serverHost) => 'charon://pair?h=$serverHost&t=$rawCode';
+  String qrUri(String serverHost, {String? pin}) => 'charon://pair?h=$serverHost&t=$rawCode${pin == null ? '' : '&fp=$pin'}';
 }
 
 class SyncConflictInfo {
@@ -153,15 +154,18 @@ class SyncConflictInfo {
 /// (SY7), allowing plain loopback `http://` only when
 /// [allowLoopbackHttpForTests] is explicitly enabled in tests.
 class SyncServerClient {
+  /// With a [pin] the client accepts the certificate of that fingerprint and no other (see
+  /// `cert_pin.dart`). Without one the certificate must be one the system trusts.
   SyncServerClient({
     required String baseUrl,
     this.allowLoopbackHttpForTests = false,
+    String? pin,
     HttpClient? httpClient,
   })  : baseUri = _validateAndNormalizeBaseUrl(
           baseUrl,
           allowLoopbackHttpForTests: allowLoopbackHttpForTests,
         ),
-        _http = httpClient ?? HttpClient();
+        _http = httpClient ?? (pin == null ? HttpClient() : pinnedHttpClient(pin));
 
   final Uri baseUri;
   final bool allowLoopbackHttpForTests;
@@ -611,6 +615,7 @@ class SyncController extends ChangeNotifier {
   SyncPairingTicket? _activePairingTicket;
   String _deviceName = Platform.isAndroid ? 'Phone' : 'Windows Desktop';
   String _serverUrl = '';
+  String? _pin;
   int _lastSeenRevision = 0;
 
   SyncState get state => _state;
@@ -620,6 +625,9 @@ class SyncController extends ChangeNotifier {
   SyncPairingTicket? get activePairingTicket => _activePairingTicket;
   String get deviceName => _deviceName;
   String get serverUrl => _serverUrl;
+
+  /// The fingerprint of the certificate this device accepts from its server, if it pins one.
+  String? get pin => _pin;
   int get lastSeenRevision => _lastSeenRevision;
 
   void setDeviceName(String name) {
@@ -640,7 +648,7 @@ class SyncController extends ChangeNotifier {
   Future<void> _remember() {
     final store = _sessionStore;
     if (store == null || _serverClient == null) return _saving;
-    final session = SyncSession(serverUrl: _serverUrl, deviceName: _deviceName, lastSeenRevision: _lastSeenRevision);
+    final session = SyncSession(serverUrl: _serverUrl, deviceName: _deviceName, lastSeenRevision: _lastSeenRevision, pin: _pin);
     return _saving = _saving.then((_) => store.save(session));
   }
 
@@ -660,13 +668,14 @@ class SyncController extends ChangeNotifier {
     }
     final SyncServerClient client;
     try {
-      client = SyncServerClient(baseUrl: session.serverUrl, allowLoopbackHttpForTests: allowLoopbackHttpForTests);
+      client = SyncServerClient(baseUrl: session.serverUrl, allowLoopbackHttpForTests: allowLoopbackHttpForTests, pin: session.pin);
     } on SyncServerException {
       return false;
     }
     _serverClient?.close();
     _serverClient = client;
     _serverUrl = session.serverUrl;
+    _pin = session.pin;
     if (session.deviceName.isNotEmpty) _deviceName = session.deviceName;
     _lastSeenRevision = session.lastSeenRevision;
     _state = SyncState.paired;
@@ -687,6 +696,7 @@ class SyncController extends ChangeNotifier {
     _errorReason = null;
     _errorMessage = null;
     _lastSeenRevision = 0;
+    _pin = null;
     _state = SyncState.unpaired;
     notifyListeners();
   }
@@ -712,6 +722,7 @@ class SyncController extends ChangeNotifier {
     required String serverUrl,
     required String bootstrapSecret,
     required String deviceName,
+    String? pin,
     bool allowLoopbackHttpForTests = false,
   }) async {
     _setBusy(SyncState.busyPairing);
@@ -719,6 +730,7 @@ class SyncController extends ChangeNotifier {
       final client = SyncServerClient(
         baseUrl: serverUrl,
         allowLoopbackHttpForTests: allowLoopbackHttpForTests,
+        pin: pin,
       );
       final res = await client.enroll(
         bootstrapSecret: bootstrapSecret,
@@ -728,6 +740,7 @@ class SyncController extends ChangeNotifier {
       _serverClient?.close();
       _serverClient = client;
       _serverUrl = serverUrl.trim();
+      _pin = pin;
       _deviceName = deviceName.trim().isEmpty ? _deviceName : deviceName.trim();
       _lastSeenRevision = res.revision;
       _state = SyncState.paired;
@@ -761,6 +774,7 @@ class SyncController extends ChangeNotifier {
     required String serverUrl,
     required String code,
     required String deviceName,
+    String? pin,
     bool allowLoopbackHttpForTests = false,
   }) async {
     _setBusy(SyncState.busyPairing);
@@ -768,6 +782,7 @@ class SyncController extends ChangeNotifier {
       final client = SyncServerClient(
         baseUrl: serverUrl,
         allowLoopbackHttpForTests: allowLoopbackHttpForTests,
+        pin: pin,
       );
       final res = await client.pair(
         code: code,
@@ -777,6 +792,7 @@ class SyncController extends ChangeNotifier {
       _serverClient?.close();
       _serverClient = client;
       _serverUrl = serverUrl.trim();
+      _pin = pin;
       _deviceName = deviceName.trim().isEmpty ? _deviceName : deviceName.trim();
       _state = SyncState.paired;
       await _remember();

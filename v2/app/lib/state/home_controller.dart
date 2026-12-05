@@ -1569,12 +1569,14 @@ class HomeController extends ChangeNotifier {
     required String serverUrl,
     required String bootstrapSecret,
     required String deviceName,
+    String? pin,
     bool allowLoopbackHttpForTests = false,
   }) {
     return _sync.enrollFirstDevice(
       serverUrl: serverUrl,
       bootstrapSecret: bootstrapSecret,
       deviceName: deviceName,
+      pin: pin,
       allowLoopbackHttpForTests: allowLoopbackHttpForTests,
     );
   }
@@ -1587,12 +1589,14 @@ class HomeController extends ChangeNotifier {
     required String serverUrl,
     required String code,
     required String deviceName,
+    String? pin,
     bool allowLoopbackHttpForTests = false,
   }) {
     return _sync.pairWithCode(
       serverUrl: serverUrl,
       code: code,
       deviceName: deviceName,
+      pin: pin,
       allowLoopbackHttpForTests: allowLoopbackHttpForTests,
     );
   }

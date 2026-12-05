@@ -266,8 +266,9 @@ class _SetupScreenState extends State<SetupScreen> {
   Future<void> _restore() async {
     final l10n = AppLocalizations.of(context)!;
     final input = readPairInput(code: _code.text, address: _address.text);
-    if (!input.ok) {
-      setState(() => _restoreError = input.issue == PairInputIssue.code ? l10n.dlgPairErrCode : l10n.dlgPairErrAddress);
+    // The link of a brand new server (a secret, not a code) has no vault to restore from.
+    if (!input.ok || input.code == null) {
+      setState(() => _restoreError = input.issue == PairInputIssue.address ? l10n.dlgPairErrAddress : l10n.dlgPairErrCode);
       return;
     }
     if (_pass.text.isEmpty) return;
@@ -277,7 +278,7 @@ class _SetupScreenState extends State<SetupScreen> {
     });
     final name = _device.text.trim().isEmpty ? _c.sync.deviceName : _device.text.trim();
     String? error;
-    final paired = await _c.pairSyncWithCode(serverUrl: input.serverUrl!, code: input.code!, deviceName: name);
+    final paired = await _c.pairSyncWithCode(serverUrl: input.serverUrl!, code: input.code!, deviceName: name, pin: input.pin);
     if (!paired) {
       error = syncNote(l10n, _c.sync)?.text;
       _c.sync.clearError();

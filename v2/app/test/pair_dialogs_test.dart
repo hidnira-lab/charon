@@ -13,6 +13,8 @@ import 'support/fake_sync.dart';
 import 'support/fonts.dart';
 
 const _goodPass = 'river lantern 42 north';
+const _pin = 'aabbccddeeff00112233445566778899aabbccddeeff00112233445566778899';
+const _secret = 'charon-boot-0123456789abcdef0123456789abcdef0123456789abcdef';
 
 /// A sync controller that answers like a server would, and remembers what it was asked.
 class PairFake extends FakeSync {
@@ -23,6 +25,12 @@ class PairFake extends FakeSync {
   bool metaFails = false;
   SyncErrorReason? codeFails;
   final calls = <String>[];
+
+  /// The pin each pair or enrol call was given, in order (null: none).
+  final pins = <String?>[];
+  String? fakePin;
+  @override
+  String? get pin => fakePin;
   var now = DateTime(2026, 11, 11, 12);
   var codesIssued = 0;
 
@@ -37,9 +45,11 @@ class PairFake extends FakeSync {
     required String serverUrl,
     required String code,
     required String deviceName,
+    String? pin,
     bool allowLoopbackHttpForTests = false,
   }) async {
     calls.add('pair|$serverUrl|$code|$deviceName');
+    pins.add(pin);
     if (pairFails != null) {
       _fail(pairFails!);
       return false;
@@ -54,9 +64,11 @@ class PairFake extends FakeSync {
     required String serverUrl,
     required String bootstrapSecret,
     required String deviceName,
+    String? pin,
     bool allowLoopbackHttpForTests = false,
   }) async {
     calls.add('enroll|$serverUrl|$bootstrapSecret|$deviceName');
+    pins.add(pin);
     if (pairFails != null) {
       _fail(pairFails!);
       return false;
@@ -204,6 +216,45 @@ void main() {
       await tester.tap(_btn('Continue'));
       await tester.pumpAndSettle();
       expect(fake.calls.first, 'pair|https://sync.example.com:8443|K7QM4XPD|Laptop');
+    });
+
+    testWidgets('a pasted link with a pin hands the pin on to the pairing', (tester) async {
+      final fake = PairFake();
+      await _openPair(tester, fake, (_) {});
+      await tester.enterText(_field(0), 'charon://pair?h=198.51.100.7%3A8443&t=K7QM4XPD&fp=$_pin');
+      await tester.tap(_btn('Continue'));
+      await tester.pumpAndSettle();
+      expect(fake.calls.first, 'pair|https://198.51.100.7:8443|K7QM4XPD|Laptop');
+      expect(fake.pins, [_pin]);
+    });
+
+    testWidgets('a typed code has no pin to hand on', (tester) async {
+      final fake = PairFake();
+      await _openPair(tester, fake, (_) {});
+      await tester.enterText(_field(0), 'k7qm 4xpd');
+      await tester.enterText(_field(1), 'sync.example.com');
+      await tester.tap(_btn('Continue'));
+      await tester.pumpAndSettle();
+      expect(fake.pins, [null]);
+    });
+
+    testWidgets('the link that `charonsync init` prints enrols the first device, with its pin', (tester) async {
+      final fake = PairFake();
+      await _openPair(tester, fake, (_) {});
+      await tester.enterText(_field(0), 'charon://pair?h=198.51.100.7%3A8443&t=$_secret&fp=$_pin');
+      await tester.tap(_btn('Continue'));
+      await tester.pumpAndSettle();
+      expect(fake.calls.first, 'enroll|https://198.51.100.7:8443|$_secret|Laptop');
+      expect(fake.pins, [_pin]);
+    });
+
+    testWidgets('a link whose pin is damaged is refused and nothing is sent', (tester) async {
+      final fake = PairFake();
+      await _openPair(tester, fake, (_) {});
+      await tester.enterText(_field(0), 'charon://pair?h=198.51.100.7%3A8443&t=K7QM4XPD&fp=1234');
+      await tester.tap(_btn('Continue'));
+      await tester.pumpAndSettle();
+      expect(fake.calls, isEmpty);
     });
 
     testWidgets('a code the server refuses stays on step 1 with the reason, and clears the error', (tester) async {
@@ -404,6 +455,20 @@ void main() {
       await tester.pump();
       expect(copied, 'charon://pair?h=sync.example.com&t=K7QM4XPD');
       expect(find.text('Link copied'), findsOneWidget);
+    });
+
+    testWidgets('Copy link also carries the pin when this device has one', (tester) async {
+      String? copied;
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+        if (call.method == 'Clipboard.setData') copied = (call.arguments as Map)['text'] as String;
+        return null;
+      });
+      addTearDown(() => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(SystemChannels.platform, null));
+
+      await open(tester, fake: PairFake()..fakePin = _pin);
+      await tester.tap(find.text('Copy link'));
+      await tester.pump();
+      expect(copied, 'charon://pair?h=sync.example.com&t=K7QM4XPD&fp=$_pin');
     });
 
     testWidgets('after two minutes it says expired, Copy link stops, and New code makes a fresh one', (tester) async {

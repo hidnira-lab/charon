@@ -104,6 +104,9 @@ class _PairDeviceDialogState extends State<PairDeviceDialog> {
 
     final String? server;
     final String? code;
+    // From a link: the secret of a new server (the first device) or the pin to accept.
+    String? secret;
+    String? pin;
     if (_manual) {
       server = normalizeServerAddress(_address.text);
       code = null;
@@ -115,7 +118,9 @@ class _PairDeviceDialogState extends State<PairDeviceDialog> {
         return setState(() => _error = input.issue == PairInputIssue.code ? l10n.dlgPairErrCode : l10n.dlgPairErrAddress);
       }
       server = input.serverUrl!;
-      code = input.code!;
+      code = input.code;
+      secret = input.bootstrapSecret;
+      pin = input.pin;
     }
 
     setState(() {
@@ -124,9 +129,9 @@ class _PairDeviceDialogState extends State<PairDeviceDialog> {
       _host = _hostOf(server!);
     });
 
-    final ok = _manual
-        ? await _c.enrollSyncServer(serverUrl: server, bootstrapSecret: _key.text, deviceName: name)
-        : await _c.pairSyncWithCode(serverUrl: server, code: code!, deviceName: name);
+    final ok = _manual || secret != null
+        ? await _c.enrollSyncServer(serverUrl: server, bootstrapSecret: _manual ? _key.text : secret!, deviceName: name, pin: pin)
+        : await _c.pairSyncWithCode(serverUrl: server, code: code!, deviceName: name, pin: pin);
     if (!mounted) return;
     if (!ok) {
       return setState(() {
@@ -146,7 +151,7 @@ class _PairDeviceDialogState extends State<PairDeviceDialog> {
     setState(() {
       _meta = meta;
       _vaultNew = meta.revision == 0;
-      _usedCode = !_manual;
+      _usedCode = code != null;
       _pairedName = name;
       _step = 2;
       _phase = _Phase.form;
