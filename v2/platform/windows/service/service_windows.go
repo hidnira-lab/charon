@@ -43,7 +43,7 @@ type Options struct {
 	InstallingUserSID string // optional override; read from <DataDir>\owner.sid if empty
 	ServiceVersion    string
 	XrayVersion       string
-	SocksPort         uint16
+	SocksPort         uint16 // 0: a free port for each session (what a real run uses); a value pins it (tests)
 	EgressURL         string
 	WFPEngine         wfp.Engine
 }
@@ -55,7 +55,6 @@ type Runtime struct {
 	store      *store.Store
 	gate       *wfp.Gate
 	sup        *supervisor.Supervisor
-	verifier   *verify.Verifier
 	stats      *stats.Reader
 	quotas     *quota.Tracker
 	coreLogs   *logbuf.Ring
@@ -63,6 +62,19 @@ type Runtime struct {
 	pipeSrv    *pipe.Server
 	drv        *driver.Driver
 	upd        *updater.Agent
+}
+
+// sessionVerifier runs the check against the SOCKS inbound of the session that is being
+// verified. The port is picked at each start of Xray, so it is read when the check runs.
+type sessionVerifier struct {
+	sup  *supervisor.Supervisor
+	opts func() verify.Options
+}
+
+func (v *sessionVerifier) Verify(ctx context.Context, server *charonv1.Server, cfg *charonv1.Config) (string, uint32, charonv1.FailureReason) {
+	o := v.opts()
+	o.SocksAddr = v.sup.SocksAddr()
+	return verify.New(o).Verify(ctx, server, cfg)
 }
 
 // serverToTry is the chosen server, else the first saved one, nil when none is saved.
@@ -96,9 +108,6 @@ func NewRuntime(opts Options) (*Runtime, error) {
 	}
 	if opts.PipeName == "" {
 		opts.PipeName = pipe.DefaultPipeName
-	}
-	if opts.SocksPort == 0 {
-		opts.SocksPort = 10808
 	}
 	if opts.EgressURL == "" {
 		opts.EgressURL = "https://1.1.1.1/cdn-cgi/trace"
@@ -145,23 +154,11 @@ func NewRuntime(opts Options) (*Runtime, error) {
 	qTracker := quota.New(time.Local, initialQuotas)
 	statsReader := stats.NewReader(xrayconfig.DefaultTUNName)
 
-	ver := verify.New(verify.Options{
-		SocksAddr: fmt.Sprintf("127.0.0.1:%d", opts.SocksPort),
-		EgressURL: opts.EgressURL,
-		// After check 1 fails: does the server answer ping? The gate's permit for the
-		// server address covers ICMP too, so this also works while it is Armed.
-		Ping: icmp.Answers,
-		Log: func(msg string) {
-			coreLogs.Append(charonv1.LogLevel_LOG_LEVEL_WARN, msg, clock.NowMs())
-		},
-	})
-
 	rt := &Runtime{
 		opts:       opts,
 		clock:      clock,
 		store:      st,
 		gate:       gate,
-		verifier:   ver,
 		stats:      statsReader,
 		quotas:     qTracker,
 		coreLogs:   coreLogs,
@@ -181,6 +178,18 @@ func NewRuntime(opts Options) (*Runtime, error) {
 		},
 	})
 	rt.sup = sup
+
+	ver := &sessionVerifier{sup: sup, opts: func() verify.Options {
+		return verify.Options{
+			EgressURL: opts.EgressURL,
+			// After check 1 fails: does the server answer ping? The gate's permit for the
+			// server address covers ICMP too, so this also works while it is Armed.
+			Ping: icmp.Answers,
+			Log: func(msg string) {
+				coreLogs.Append(charonv1.LogLevel_LOG_LEVEL_WARN, msg, clock.NowMs())
+			},
+		}
+	}}
 
 	pipeSrv := pipe.NewServer(pipe.Config{
 		ServiceVersion: opts.ServiceVersion,
@@ -224,7 +233,7 @@ func NewRuntime(opts Options) (*Runtime, error) {
 		// and, once swapped in, only when it passes the handshake against the chosen server.
 		ValidateCoreOnConfigs: func(candidate string) error {
 			cfg := drv.Config()
-			err := supervisor.TestSavedConfigs(candidate, cfg, xrayconfig.Options{SocksPort: opts.SocksPort})
+			err := supervisor.TestSavedConfigs(candidate, cfg, xrayconfig.Options{SocksPort: 10808}) // -test only reads the config, nothing binds
 			if err == nil {
 				coreLogs.Append(charonv1.LogLevel_LOG_LEVEL_INFO,
 					fmt.Sprintf("update: the new core takes all %d saved configs", len(cfg.GetServers())), clock.NowMs())

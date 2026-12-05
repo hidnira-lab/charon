@@ -9,10 +9,12 @@ import (
 	"bytes"
 	"fmt"
 	"io"
+	"net"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	charonv1 "github.com/hidnira-lab/charon/core/gen/charonv1"
@@ -41,6 +43,32 @@ type Supervisor struct {
 	stopped bool
 	done    chan struct{}
 	gen     uint64
+	// socksPort is the loopback port of the SOCKS inbound of the running session, 0 before the first start.
+	socksPort atomic.Int32
+}
+
+// defaultSocksPort is what SocksAddr reports before any session started.
+const defaultSocksPort = 10808
+
+// SocksAddr is where the verification dials the SOCKS inbound of the current session.
+func (s *Supervisor) SocksAddr() string {
+	port := int(s.socksPort.Load())
+	if port == 0 {
+		port = defaultSocksPort
+	}
+	return fmt.Sprintf("127.0.0.1:%d", port)
+}
+
+// pickSocksPort asks the OS for a free loopback port. A fixed port collided with other proxy apps
+// (the v1 app keeps its own Xray on 10808): when one held it, Xray could not bind and the connect
+// failed. The port is free when picked; there is a short gap before Xray binds it.
+func pickSocksPort() uint16 {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return defaultSocksPort
+	}
+	defer ln.Close()
+	return uint16(ln.Addr().(*net.TCPAddr).Port)
 }
 
 // New creates a new Xray child process Supervisor.
@@ -60,7 +88,13 @@ func New(cfg Config) *Supervisor {
 // Start builds the typed Xray JSON config for server and spawns the Xray child
 // process with its configuration piped to stdin.
 func (s *Supervisor) Start(server *charonv1.Server, userCfg *charonv1.Config) error {
-	rawJSON, err := xrayconfig.Build(server, userCfg, s.cfg.BuildOpts)
+	// A port in BuildOpts is an override (tests); otherwise each start gets its own free one.
+	opts := s.cfg.BuildOpts
+	if opts.SocksPort == 0 {
+		opts.SocksPort = pickSocksPort()
+	}
+	s.socksPort.Store(int32(opts.SocksPort))
+	rawJSON, err := xrayconfig.Build(server, userCfg, opts)
 	if err != nil {
 		s.emit(machine.Event{
 			Type:   machine.XrayExited,

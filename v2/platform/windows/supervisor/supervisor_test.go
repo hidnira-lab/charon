@@ -1,8 +1,12 @@
 package supervisor
 
 import (
+	"encoding/json"
 	"fmt"
+	"io"
+	"net"
 	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -20,6 +24,10 @@ func TestHelperProcess(t *testing.T) {
 	switch mode {
 	case "run_and_wait":
 		fmt.Println("[Info] Xray started on 192.0.2.10")
+		time.Sleep(10 * time.Second)
+	case "dump_config":
+		raw, _ := io.ReadAll(os.Stdin)
+		_ = os.WriteFile(os.Getenv("CHARON_TEST_HELPER_OUT"), raw, 0o600)
 		time.Sleep(10 * time.Second)
 	case "crash_port_in_use":
 		fmt.Fprintln(os.Stderr, "[Error] failed to listen: Only one usage of each socket address is normally permitted")
@@ -139,5 +147,70 @@ func TestSupervisor_UnexpectedExitClassifiesReason(t *testing.T) {
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("timed out waiting for XrayExited")
+	}
+}
+
+// The SOCKS inbound that the verification goes through must not sit on a fixed port: another
+// proxy app (the v1 app, for one) can hold it, and then Xray cannot bind and the connect fails.
+// The port is free when chosen, is the one in the config Xray gets, and is the one SocksAddr reports.
+func TestSupervisor_SocksPortIsChosenFreeEachStart(t *testing.T) {
+	t.Setenv("CHARON_TEST_HELPER_XRAY", "1")
+	t.Setenv("CHARON_TEST_HELPER_MODE", "dump_config")
+	out := filepath.Join(t.TempDir(), "config.json")
+	t.Setenv("CHARON_TEST_HELPER_OUT", out)
+
+	// Another app holds the old fixed port.
+	if hold, err := net.Listen("tcp", "127.0.0.1:10808"); err == nil {
+		defer hold.Close()
+	}
+
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := sampleCfg()
+	sup := New(Config{
+		XrayPath:     exe,
+		Args:         []string{"-test.run=TestHelperProcess"},
+		StartupGrace: 40 * time.Millisecond,
+		OnEvent:      func(machine.Event) {},
+	})
+	if got := sup.SocksAddr(); got != "127.0.0.1:10808" {
+		t.Errorf("before any start SocksAddr = %s, want the default 127.0.0.1:10808", got)
+	}
+	if err := sup.Start(cfg.Servers[0], cfg); err != nil {
+		t.Fatal(err)
+	}
+	defer sup.Stop()
+
+	var raw []byte
+	for deadline := time.Now().Add(3 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+		if raw, _ = os.ReadFile(out); len(raw) > 0 {
+			break
+		}
+	}
+	if len(raw) == 0 {
+		t.Fatal("the fake Xray never got a config")
+	}
+	var root struct {
+		Inbounds []struct {
+			Tag  string `json:"tag"`
+			Port int    `json:"port"`
+		} `json:"inbounds"`
+	}
+	if err := json.Unmarshal(raw, &root); err != nil {
+		t.Fatal(err)
+	}
+	inConfig := 0
+	for _, in := range root.Inbounds {
+		if in.Tag == "socks-in" {
+			inConfig = in.Port
+		}
+	}
+	if inConfig == 0 || inConfig == 10808 {
+		t.Fatalf("socks-in port in the config = %d, want a free port that is not 10808", inConfig)
+	}
+	if got, want := sup.SocksAddr(), fmt.Sprintf("127.0.0.1:%d", inConfig); got != want {
+		t.Errorf("SocksAddr = %s, want %s", got, want)
 	}
 }
