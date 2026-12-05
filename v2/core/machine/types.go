@@ -52,6 +52,9 @@ const (
 	SystemResumed   EventType = "SystemResumed"
 	SettingsChanged EventType = "SettingsChanged"
 	QuotaUpdated    EventType = "QuotaUpdated"
+	// LatencyMeasured carries one fresh measurement of the TCP connect to the server, taken by the
+	// platform every few seconds while Up. LatencyMs 0 means this measurement failed.
+	LatencyMeasured EventType = "LatencyMeasured"
 	// GateFailed is raised by the driver when the platform could not arm or
 	// hold the traffic gate. It is not in the state machine document, which is
 	// silent on this case. Decided on 10 November 2026: fail closed, the
@@ -64,7 +67,7 @@ var AllEventTypes = []EventType{
 	Connect, Disconnect, Cancel, SwitchNow, MoveTo, TrySrv, Release, RetryNow,
 	ServiceStarted, XrayStarted, XrayExited, XrayStopped, TunAdapterLost,
 	VerifyOk, VerifyFailed, VerifyTimeout, TimerFired, NetworkChanged,
-	SystemResumed, SettingsChanged, QuotaUpdated, GateFailed,
+	SystemResumed, SettingsChanged, QuotaUpdated, LatencyMeasured, GateFailed,
 }
 
 // Event is one input. Only the fields that belong to its type are read.
@@ -73,7 +76,7 @@ type Event struct {
 	ServerID      string                 // MoveTo, TrySrv, QuotaUpdated
 	Reason        charonv1.FailureReason // XrayExited, VerifyFailed
 	EgressAddress string                 // VerifyOk
-	LatencyMs     uint32                 // VerifyOk
+	LatencyMs     uint32                 // VerifyOk, LatencyMeasured
 	Timer         string                 // TimerFired
 	CountedBytes  uint64                 // QuotaUpdated
 	Settings      *charonv1.Settings     // SettingsChanged

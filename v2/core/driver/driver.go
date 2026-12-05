@@ -3,6 +3,7 @@ package driver
 import (
 	"context"
 	"sync"
+	"time"
 
 	charonv1 "github.com/hidnira-lab/charon/core/gen/charonv1"
 	"github.com/hidnira-lab/charon/core/machine"
@@ -69,6 +70,42 @@ func (d *Driver) Status() *charonv1.Status {
 	st := d.state.Status(now)
 	st.ConfigVersion = d.cfg.GetVersion()
 	return st
+}
+
+// ProbeLatency measures the latency of the active server every interval while the session is
+// Up, and gives each result to the state machine, until ctx ends. The platform supplies
+// measure (a TCP connect, see verify.TCPLatency; 0 means it failed) because only it knows how
+// to reach the server from underneath the tunnel. It blocks: run it in its own goroutine.
+//
+// A result that comes back after the session ended, or after another one began, is dropped,
+// so Home never shows the latency of a session that is gone.
+func (d *Driver) ProbeLatency(ctx context.Context, interval time.Duration, measure func(ctx context.Context, srv *charonv1.Server) uint32) {
+	tick := time.NewTicker(interval)
+	defer tick.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+		}
+		st := d.Status()
+		if st.GetPhase() != charonv1.Phase_PHASE_UP {
+			continue
+		}
+		srv := findInList(d.Config().GetServers(), st.GetActiveServerId())
+		if srv == nil {
+			continue
+		}
+		ms := measure(ctx, srv)
+		if ctx.Err() != nil {
+			return
+		}
+		now := d.Status()
+		if now.GetPhase() != charonv1.Phase_PHASE_UP || now.GetActiveServerId() != st.GetActiveServerId() || now.GetPhaseSinceMs() != st.GetPhaseSinceMs() {
+			continue
+		}
+		d.HandleEvent(machine.Event{Type: machine.LatencyMeasured, LatencyMs: ms})
+	}
 }
 
 // Config returns a clone of the stored Config.

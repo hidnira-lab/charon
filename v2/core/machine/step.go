@@ -75,6 +75,10 @@ var rules = []rule{
 	// Settings and quota apply in any phase.
 	{on: SettingsChanged, do: (*run).settingsChanged},
 	{on: QuotaUpdated, do: (*run).quotaUpdated},
+
+	// A fresh latency counts only while Up: in any other phase it belongs to a session that is
+	// gone or not verified yet.
+	{on: LatencyMeasured, in: ph(phUp), do: (*run).latencyMeasured},
 }
 
 // Step is the whole machine: current state plus an event gives the next state
@@ -153,10 +157,17 @@ func nextServer(s State) string {
 
 // Small building blocks that also record the effect.
 
-func (r *run) emit(e Effect)          { r.fx = append(r.fx, e) }
-func (r *run) enter(p charonv1.Phase) { r.s.Phase = p; r.s.PhaseSinceMs = r.now }
-func (r *run) start(id string)        { r.emit(Effect{Type: StartXray, ServerID: id}) }
-func (r *run) stop()                  { r.emit(Effect{Type: StopXray, ServerID: r.s.Active}) }
+func (r *run) emit(e Effect) { r.fx = append(r.fx, e) }
+func (r *run) enter(p charonv1.Phase) {
+	r.s.Phase = p
+	r.s.PhaseSinceMs = r.now
+	// The latency belongs to the session that measured it.
+	if p == phIdle {
+		r.s.LatencyMs = 0
+	}
+}
+func (r *run) start(id string) { r.emit(Effect{Type: StartXray, ServerID: id}) }
+func (r *run) stop()           { r.emit(Effect{Type: StopXray, ServerID: r.s.Active}) }
 func (r *run) notify(k charonv1.NoticeKind) {
 	r.emit(Effect{Type: Notify, Kind: k.String(), ServerID: r.s.Active})
 }
@@ -575,6 +586,12 @@ func (r *run) settingsChanged(e Event) {
 
 // quotaUpdated recomputes the level of the active server. It never changes the
 // phase: at the cap Charon only tells the user.
+// latencyMeasured replaces the number on Home. It changes nothing else: not the phase, the gate
+// or the quota level, and it asks for no effect.
+func (r *run) latencyMeasured(e Event) {
+	r.s.LatencyMs = e.LatencyMs
+}
+
 func (r *run) quotaUpdated(e Event) {
 	s := &r.s
 	if s.Active == "" || e.ServerID != s.Active {

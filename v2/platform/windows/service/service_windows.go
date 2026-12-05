@@ -8,6 +8,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -306,6 +307,17 @@ func (r *Runtime) ownerSID() string {
 	return ""
 }
 
+// latencyEvery is how often the latency of the active server is measured while Up.
+const latencyEvery = 5 * time.Second
+
+// measureServerLatency is the TCP connect time to the server, 0 when it failed. The service
+// dials the server directly: its address is routed outside the tunnel, as in check 1 of the
+// verification.
+func measureServerLatency(ctx context.Context, srv *charonv1.Server) uint32 {
+	endpoint := net.JoinHostPort(strings.TrimSpace(srv.GetAddress()), strconv.Itoa(int(srv.GetPort())))
+	return verify.TCPLatency(ctx, nil, endpoint, 3*time.Second)
+}
+
 // Run starts the named pipe server, boot matrix, stats loop, and network
 // watcher until ctx is cancelled.
 func (r *Runtime) Run(ctx context.Context) error {
@@ -321,6 +333,7 @@ func (r *Runtime) Run(ctx context.Context) error {
 
 	go func() { _ = r.pipeSrv.Serve(ln) }()
 	go r.statsLoop(ctx)
+	go r.drv.ProbeLatency(ctx, latencyEvery, measureServerLatency)
 	go r.watchNetworkLoop(ctx)
 	if r.upd != nil {
 		go r.upd.Run(ctx)
