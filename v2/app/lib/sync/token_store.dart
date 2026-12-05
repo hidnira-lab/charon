@@ -49,7 +49,9 @@ class MemoryTokenStore implements TokenStore {
   }
 }
 
-/// Android Keystore [TokenStore] backed by a platform [MethodChannel].
+/// Android Keystore [TokenStore] backed by a platform [MethodChannel]. The method names
+/// (`read`, `write`, `delete`) are the ones `AndroidKeystoreStore.kt` answers; any other name
+/// reaches the app as a MissingPluginException (see `android_token_channel_test.dart`).
 class MethodChannelTokenStore implements TokenStore {
   MethodChannelTokenStore({
     this.targetName = TokenStore.defaultTargetName,
@@ -61,12 +63,12 @@ class MethodChannelTokenStore implements TokenStore {
 
   @override
   Future<String?> readToken() async {
-    return _channel.invokeMethod<String>('readToken', {'key': targetName});
+    return _channel.invokeMethod<String>('read', {'key': targetName});
   }
 
   @override
   Future<void> writeToken(String token) async {
-    await _channel.invokeMethod<void>('writeToken', {
+    await _channel.invokeMethod<void>('write', {
       'key': targetName,
       'value': token,
     });
@@ -74,7 +76,7 @@ class MethodChannelTokenStore implements TokenStore {
 
   @override
   Future<void> deleteToken() async {
-    await _channel.invokeMethod<void>('deleteToken', {'key': targetName});
+    await _channel.invokeMethod<void>('delete', {'key': targetName});
   }
 }
 
