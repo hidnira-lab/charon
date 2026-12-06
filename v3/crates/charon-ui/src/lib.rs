@@ -11,8 +11,19 @@ use std::collections::VecDeque;
 #[cfg(target_os = "android")]
 use android_activity::AndroidApp;
 
+mod glass;
 #[cfg(target_os = "android")]
 mod vpn;
+
+/// R3 view state: the glass panels over the ambient.
+struct GlassView {
+    amb: glass::Ambient,
+    blur: bool,
+    breathe: bool,
+    /// Desktop only: save a screenshot here (raw RGBA + size) and quit.
+    shot: Option<String>,
+    frames: u32,
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Field {
@@ -28,12 +39,30 @@ pub struct Probe {
     focused: Option<Field>,
     log: VecDeque<String>,
     ime: Ime,
+    glass: Option<GlassView>,
 }
 
 impl Probe {
     fn new(cc: &eframe::CreationContext<'_>, ime: Ime) -> Self {
         load_han_font(&cc.egui_ctx);
+        // Desktop: CHARON_R3=day|night opens the glass view static, CHARON_R3_SHOT=<file> screenshots it.
+        let glass = std::env::var("CHARON_R3").ok().map(|t| {
+            cc.egui_ctx.set_pixels_per_point(1.0);
+            let time = if t == "night" {
+                glass::Time::Night
+            } else {
+                glass::Time::Day
+            };
+            GlassView {
+                amb: glass::Ambient::new(&cc.egui_ctx, time),
+                blur: std::env::var("CHARON_R3_BLUR").as_deref() != Ok("off"),
+                breathe: false,
+                shot: std::env::var("CHARON_R3_SHOT").ok(),
+                frames: 0,
+            }
+        });
         Self {
+            glass,
             link: String::new(),
             name: String::new(),
             pass: String::new(),
@@ -63,6 +92,14 @@ impl Probe {
 impl eframe::App for Probe {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        if let Ok(cells) = std::env::var("CHARON_R3_CELLS") {
+            card_probe(ui, &cells);
+            return;
+        }
+        if self.glass.is_some() {
+            self.glass_ui(ui);
+            return;
+        }
 
         // Keys egui saw (hardware keys, Back, and whatever the IME sends as key events).
         let keys: Vec<String> = ctx.input(|i| {
@@ -86,6 +123,15 @@ impl eframe::App for Probe {
         let mut now_focused = None;
         egui::ScrollArea::vertical().show(ui, |ui| {
             ui.add_space(24.0);
+            if ui.button("R3 glass").clicked() {
+                self.glass = Some(GlassView {
+                    amb: glass::Ambient::new(ui.ctx(), glass::Time::Night),
+                    blur: true,
+                    breathe: true,
+                    shot: None,
+                    frames: 0,
+                });
+            }
             self.ime.vpn_panel(ui);
             ui.heading("Charon v3 · R1 input probe");
             ui.label("Tempel tautan server  ·  粘贴服务器链接  ·  Paste a server link");
@@ -145,6 +191,158 @@ impl eframe::App for Probe {
             // winit does not wake us for IME changes, so poll while a field is focused.
             ctx.request_repaint_after(std::time::Duration::from_millis(50));
         }
+    }
+}
+
+impl Probe {
+    fn glass_ui(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
+        let g = self.glass.as_mut().unwrap();
+        let screen = ctx.content_rect();
+        // Fit the 1024x768 canvas into the screen width (phone) or 1:1 (desktop).
+        let s = (screen.width() / glass::CANVAS.x).min(1.0);
+        let to_screen = egui::emath::RectTransform::from_to(
+            egui::Rect::from_min_size(egui::Pos2::ZERO, glass::CANVAS),
+            egui::Rect::from_min_size(
+                screen.min + egui::vec2(0.0, 40.0 * (1.0 - s)),
+                glass::CANVAS * s,
+            ),
+        );
+        let panels: Vec<egui::Rect> = glass::PANELS
+            .iter()
+            .map(|[x, y, w, h]| egui::Rect::from_min_size(egui::pos2(*x, *y), egui::vec2(*w, *h)))
+            .collect();
+        let t = g.breathe.then(|| ctx.input(|i| i.time));
+        glass::paint(
+            ui.painter(),
+            &g.amb,
+            to_screen,
+            &panels,
+            g.blur,
+            glass::breath(t),
+        );
+        if g.breathe {
+            ctx.request_repaint();
+        }
+
+        if let Some(path) = g.shot.clone() {
+            g.frames += 1;
+            if g.frames == 3 {
+                let c = ctx.clone();
+                let cb = egui::ScreenshotCallback::new(move |img| {
+                    let mut raw = format!(
+                        "{} {}
+",
+                        img.resolution()[0],
+                        img.resolution()[1]
+                    )
+                    .into_bytes();
+                    raw.extend(img.pixels().iter().flat_map(|c| c.to_array()));
+                    std::fs::write(&path, raw).unwrap();
+                    c.send_viewport_cmd(egui::ViewportCommand::Close);
+                    c.request_repaint();
+                });
+                ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(cb));
+            }
+            ctx.request_repaint();
+            return;
+        }
+
+        let mut back = false;
+        egui::Area::new(egui::Id::unique("r3"))
+            .fixed_pos(screen.left_bottom() + egui::vec2(8.0, -160.0))
+            .show(&ctx, |ui| {
+                ui.monospace(format!("ambient built in {:.1} ms", g.amb.build_ms));
+                ui.horizontal(|ui| {
+                    ui.checkbox(&mut g.blur, "blur");
+                    ui.checkbox(&mut g.breathe, "breathe");
+                    if ui.button(format!("{:?}", g.amb.time)).clicked() {
+                        let next = match g.amb.time {
+                            glass::Time::Day => glass::Time::Night,
+                            glass::Time::Night => glass::Time::Day,
+                        };
+                        g.amb = glass::Ambient::new(&ctx, next);
+                    }
+                    back = ui.button("back").clicked();
+                });
+            });
+        if back {
+            self.glass = None;
+        }
+    }
+}
+
+/// Desktop R3 card check: draws the pixel scene from `cells` (x y #rrggbb per line,
+/// 6 px blocks, 558x364), the card backdrop blurred on the CPU, screenshots, quits.
+fn card_probe(ui: &mut egui::Ui, cells: &str) {
+    use egui::{Color32, ColorImage, Pos2, Rect, TextureOptions, vec2};
+    let ctx = ui.ctx().clone();
+    ctx.set_pixels_per_point(1.0);
+    let id = egui::Id::unique("card_textures");
+    let tex: Option<(egui::TextureHandle, egui::TextureHandle, f32)> = ctx.data(|d| d.get_temp(id));
+    let (scene, back, ms) = tex.unwrap_or_else(|| {
+        let mut img = ColorImage::filled([558, 364], Color32::from_rgb(0x12, 0x12, 0x12));
+        for line in std::fs::read_to_string(cells).unwrap().lines() {
+            let v: Vec<&str> = line.split_whitespace().collect();
+            let (x, y): (usize, usize) = (v[0].parse().unwrap(), v[1].parse().unwrap());
+            let c = u32::from_str_radix(&v[2][1..], 16).unwrap();
+            let col = Color32::from_rgb((c >> 16) as u8, (c >> 8) as u8, c as u8);
+            for yy in y..(y + 6).min(364) {
+                for xx in x..(x + 6).min(558) {
+                    img.pixels_mut()[yy * 558 + xx] = col;
+                }
+            }
+        }
+        let t0 = std::time::Instant::now();
+        let down = std::env::var("CHARON_R3_DOWN").map_or(1, |v| v.parse().unwrap());
+        let b = glass::card_backdrop(&img, [12, 12, 250, 80], 10.0, down);
+        let ms = t0.elapsed().as_secs_f32() * 1000.0;
+        let t = (
+            ctx.load_texture("scene", img, TextureOptions::NEAREST),
+            ctx.load_texture("card", b, TextureOptions::LINEAR),
+            ms,
+        );
+        ctx.data_mut(|d| d.insert_temp(id, t.clone()));
+        t
+    });
+    let p = ui.painter();
+    let full = Rect::from_min_max(Pos2::ZERO, egui::pos2(1.0, 1.0));
+    p.image(
+        scene.id(),
+        Rect::from_min_size(Pos2::ZERO, vec2(558.0, 364.0)),
+        full,
+        Color32::WHITE,
+    );
+    let card = Rect::from_min_size(egui::pos2(12.0, 12.0), vec2(250.0, 80.0));
+    p.image(back.id(), card, full, Color32::WHITE);
+    p.rect_filled(card, 0.0, Color32::from_rgba_unmultiplied(18, 18, 18, 184));
+    log::info!("card backdrop blur took {ms:.2} ms");
+    if let Ok(path) = std::env::var("CHARON_R3_SHOT") {
+        let n = ctx.data_mut(|d| {
+            let n: &mut u32 = d.get_temp_mut_or_default(egui::Id::unique("n"));
+            *n += 1;
+            *n
+        });
+        if n == 3 {
+            let c = ctx.clone();
+            println!("card backdrop blur took {ms:.2} ms");
+            ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(
+                egui::ScreenshotCallback::new(move |img| {
+                    let mut raw = format!(
+                        "{} {}
+",
+                        img.resolution()[0],
+                        img.resolution()[1]
+                    )
+                    .into_bytes();
+                    raw.extend(img.pixels().iter().flat_map(|c| c.to_array()));
+                    std::fs::write(&path, raw).unwrap();
+                    c.send_viewport_cmd(egui::ViewportCommand::Close);
+                    c.request_repaint();
+                }),
+            ));
+        }
+        ctx.request_repaint();
     }
 }
 
