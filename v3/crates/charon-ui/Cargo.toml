@@ -16,6 +16,8 @@ log = "0.4"
 android_logger = "0.15"
 android-activity = { version = "0.6", features = ["game-activity"] }
 jni = "0.22"
+libc = "0.2"
+charon-core = { path = "../charon-core" }
 
 [[bin]]
 name = "charon"

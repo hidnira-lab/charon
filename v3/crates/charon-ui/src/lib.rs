@@ -50,6 +50,8 @@ pub struct Probe {
 
 impl Probe {
     fn new(cc: &eframe::CreationContext<'_>, ime: Ime) -> Self {
+        #[cfg(target_os = "android")]
+        vpn::watch(cc.egui_ctx.clone());
         // CHARON_HOME=1 opens the R4 Home stand-in (CHARON_HAN=1 adds the Han font,
         // CHARON_REDUCE=1 starts with reduced effects).
         let home = std::env::var("CHARON_HOME").is_ok().then(|| {
@@ -131,6 +133,20 @@ impl eframe::App for Probe {
         #[cfg(windows)]
         if let Some(t) = &mut self.tray {
             tray_ui(ui, t);
+        }
+        // Android Back: close the open sub view, or at the root send the task to
+        // the background. The activity is never finished, because winit cannot
+        // make a second event loop in a process that the VPN service keeps alive (R8).
+        #[cfg(target_os = "android")]
+        if ctx.input(|i| i.key_pressed(egui::Key::BrowserBack)) {
+            if self.home.is_some() || self.glass.is_some() {
+                self.home = None;
+                self.glass = None;
+            } else if let Err(e) = vpn::activity_call(&self.ime.app, jni::jni_str!("moveToBack")) {
+                self.note(format!("moveToBack failed: {e}"));
+            } else {
+                self.note("Back: moved to background".into());
+            }
         }
         if let Some(h) = &mut self.home {
             h.ui(ui);
@@ -559,11 +575,21 @@ impl Ime {
                 vpn::request(&self.app, false);
             }
         });
-        ui.monospace(vpn::STATUS.lock().unwrap().as_str());
-        if let Some((up, down)) = vpn::traffic() {
-            ui.monospace(format!("up {up} B, down {down} B"));
-            ui.ctx()
-                .request_repaint_after(std::time::Duration::from_secs(1));
+        // The tunnel lives in the `:vpn` process; this is what it reports (R8).
+        let r = vpn::REMOTE.lock().unwrap().clone();
+        if !r.connected {
+            ui.monospace("core: not running (no :vpn process)");
+        } else if let Some(st) = &r.status {
+            let phase = charon_core::proto::Phase::try_from(st.phase)
+                .map_or("?".into(), |p| format!("{p:?}"));
+            let secs = (st.service_now_ms - st.phase_since_ms) / 1000;
+            ui.monospace(format!(
+                "core: {phase} for {secs} s (pid of UI {})",
+                std::process::id()
+            ));
+            if let Some(t) = &r.throughput {
+                ui.monospace(format!("down {} B/s, up {} B/s", t.down_bps, t.up_bps));
+            }
         }
         ui.separator();
     }
@@ -646,6 +672,9 @@ fn android_main(app: AndroidApp) {
             .with_max_level(log::LevelFilter::Info)
             .with_tag("charon"),
     );
+    static ENTRIES: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let n = ENTRIES.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+    log::info!("android_main entry {n} in pid {}", std::process::id());
     let opts = eframe::NativeOptions {
         android_app: Some(app.clone()),
         ..Default::default()

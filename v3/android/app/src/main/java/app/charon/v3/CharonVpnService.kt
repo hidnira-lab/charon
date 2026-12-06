@@ -13,6 +13,11 @@ import android.util.Log
 class CharonVpnService : VpnService() {
     companion object {
         const val STOP = "app.charon.v3.STOP"
+
+        init {
+            // This service runs in the ":vpn" process, which has no activity to load it.
+            System.loadLibrary("charon_ui")
+        }
     }
 
     private var tun: ParcelFileDescriptor? = null
