@@ -1,5 +1,7 @@
 //! charon core: the pure, platform free part of Charon.
 
+pub mod ipc;
+
 pub mod proto {
     include!(concat!(env!("OUT_DIR"), "/charon.v1.rs"));
 }
