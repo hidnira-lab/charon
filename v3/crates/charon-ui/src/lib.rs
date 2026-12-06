@@ -11,6 +11,9 @@ use std::collections::VecDeque;
 #[cfg(target_os = "android")]
 use android_activity::AndroidApp;
 
+#[cfg(target_os = "android")]
+mod vpn;
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Field {
     Link,
@@ -83,6 +86,7 @@ impl eframe::App for Probe {
         let mut now_focused = None;
         egui::ScrollArea::vertical().show(ui, |ui| {
             ui.add_space(24.0);
+            self.ime.vpn_panel(ui);
             ui.heading("Charon v3 · R1 input probe");
             ui.label("Tempel tautan server  ·  粘贴服务器链接  ·  Paste a server link");
             ui.add_space(8.0);
@@ -211,6 +215,29 @@ impl Ime {
         )
     }
 
+    /// R5 probe: Connect / Disconnect and the Xray byte counters.
+    #[cfg(target_os = "android")]
+    fn vpn_panel(&self, ui: &mut egui::Ui) {
+        ui.heading("R5 Xray probe");
+        ui.horizontal(|ui| {
+            if ui.button("Connect").clicked() {
+                vpn::request(&self.app, true);
+            }
+            if ui.button("Disconnect").clicked() {
+                vpn::request(&self.app, false);
+            }
+        });
+        ui.monospace(vpn::STATUS.lock().unwrap().as_str());
+        if let Some((up, down)) = vpn::traffic() {
+            ui.monospace(format!("up {up} B, down {down} B"));
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_secs(1));
+        }
+        ui.separator();
+    }
+
+    #[cfg(not(target_os = "android"))]
+    fn vpn_panel(&self, _: &mut egui::Ui) {}
     #[cfg(not(target_os = "android"))]
     fn begin(&mut self, _: &str) {}
     #[cfg(not(target_os = "android"))]

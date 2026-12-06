@@ -641,6 +641,7 @@ dependencies = [
  "android-activity",
  "android_logger",
  "eframe",
+ "jni",
  "log",
 ]
 
