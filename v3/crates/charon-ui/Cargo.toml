@@ -9,7 +9,7 @@ publish.workspace = true
 crate-type = ["rlib", "cdylib"]
 
 [dependencies]
-eframe = { version = "0.38", features = ["android-game-activity"] }
+eframe = { version = "0.38", features = ["android-game-activity", "glow"] }
 log = "0.4"
 
 [target.'cfg(target_os = "android")'.dependencies]
@@ -20,3 +20,9 @@ jni = "0.22"
 [[bin]]
 name = "charon"
 path = "src/main.rs"
+
+[target.'cfg(windows)'.dependencies]
+tray-icon = "0.28"
+tauri-winrt-notification = "0.8"
+raw-window-handle = "0.6"
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging"] }

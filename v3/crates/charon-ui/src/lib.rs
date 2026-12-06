@@ -12,6 +12,9 @@ use std::collections::VecDeque;
 use android_activity::AndroidApp;
 
 mod glass;
+mod home_mock;
+#[cfg(windows)]
+mod tray;
 #[cfg(target_os = "android")]
 mod vpn;
 
@@ -40,11 +43,25 @@ pub struct Probe {
     log: VecDeque<String>,
     ime: Ime,
     glass: Option<GlassView>,
+    home: Option<home_mock::Home>,
+    #[cfg(windows)]
+    tray: Option<tray::Tray>,
 }
 
 impl Probe {
     fn new(cc: &eframe::CreationContext<'_>, ime: Ime) -> Self {
-        load_han_font(&cc.egui_ctx);
+        // CHARON_HOME=1 opens the R4 Home stand-in (CHARON_HAN=1 adds the Han font,
+        // CHARON_REDUCE=1 starts with reduced effects).
+        let home = std::env::var("CHARON_HOME").is_ok().then(|| {
+            home_mock::fonts(&cc.egui_ctx, std::env::var("CHARON_HAN").is_ok());
+            mark("fonts set");
+            let h = home_mock::Home::new(&cc.egui_ctx, std::env::var("CHARON_REDUCE").is_ok());
+            mark("home built (ambient textures)");
+            h
+        });
+        if home.is_none() {
+            load_han_font(&cc.egui_ctx);
+        }
         // Desktop: CHARON_R3=day|night opens the glass view static, CHARON_R3_SHOT=<file> screenshots it.
         let glass = std::env::var("CHARON_R3").ok().map(|t| {
             cc.egui_ctx.set_pixels_per_point(1.0);
@@ -61,7 +78,21 @@ impl Probe {
                 frames: 0,
             }
         });
+        // CHARON_TRAY=1 adds the R7 tray; closing the window then hides it
+        // (CHARON_TRIM=1 also trims the working set while hidden).
+        #[cfg(windows)]
+        let tray = std::env::var("CHARON_TRAY").is_ok().then(|| {
+            use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+            let RawWindowHandle::Win32(h) = cc.window_handle().unwrap().as_raw() else {
+                unreachable!()
+            };
+            tray::register_aumid();
+            tray::Tray::new(&cc.egui_ctx, h.hwnd.get() as _)
+        });
         Self {
+            #[cfg(windows)]
+            tray,
+            home,
             glass,
             link: String::new(),
             name: String::new(),
@@ -92,6 +123,22 @@ impl Probe {
 impl eframe::App for Probe {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        if ctx.cumulative_frame_nr() < 2
+            || std::env::var("CHARON_TIMING").as_deref() == Ok("frames")
+        {
+            mark(&format!("frame {}", ctx.cumulative_frame_nr()));
+        }
+        #[cfg(windows)]
+        if let Some(t) = &mut self.tray {
+            tray_ui(ui, t);
+        }
+        if let Some(h) = &mut self.home {
+            h.ui(ui);
+            if let Ok(path) = std::env::var("CHARON_SHOT") {
+                shot_after_frames(&ctx, path);
+            }
+            return;
+        }
         if let Ok(cells) = std::env::var("CHARON_R3_CELLS") {
             card_probe(ui, &cells);
             return;
@@ -123,6 +170,10 @@ impl eframe::App for Probe {
         let mut now_focused = None;
         egui::ScrollArea::vertical().show(ui, |ui| {
             ui.add_space(24.0);
+            if ui.button("R4 home").clicked() {
+                home_mock::fonts(ui.ctx(), false);
+                self.home = Some(home_mock::Home::new(ui.ctx(), false));
+            }
             if ui.button("R3 glass").clicked() {
                 self.glass = Some(GlassView {
                     amb: glass::Ambient::new(ui.ctx(), glass::Time::Night),
@@ -346,6 +397,89 @@ fn card_probe(ui: &mut egui::Ui, cells: &str) {
     }
 }
 
+/// Process start (desktop), for the startup timeline printed by `mark`.
+static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+
+/// Prints ms since start when CHARON_TIMING is set.
+fn mark(what: &str) {
+    if std::env::var("CHARON_TIMING").is_ok() {
+        let t = START.get_or_init(std::time::Instant::now).elapsed();
+        let wall = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis();
+        eprintln!(
+            "[timing] {:>7.1} ms  wall {wall}  {what}",
+            t.as_secs_f64() * 1000.0
+        );
+    }
+}
+
+/// R7: close hides to the tray; shows what the tray and the toast sent.
+#[cfg(windows)]
+fn tray_ui(ui: &mut egui::Ui, t: &mut tray::Tray) {
+    let ctx = ui.ctx().clone();
+    if ctx.input(|i| i.viewport().close_requested()) {
+        ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+        tray::hide_window(t.hwnd());
+        if std::env::var("CHARON_TRIM").is_ok() {
+            tray::trim_memory();
+        }
+    }
+    while let Ok(a) = t.asks.try_recv() {
+        t.log.push(format!("{a:?}"));
+    }
+    if let Some(a) = tray::LAST_ACTION.lock().unwrap().take() {
+        t.log.push(format!("toast button: {a}"));
+    }
+    egui::Area::new(egui::Id::unique("tray_log"))
+        .fixed_pos(egui::pos2(700.0, 6.0))
+        .show(&ctx, |ui| {
+            ui.horizontal(|ui| {
+                if ui.button("Connect").clicked() {
+                    tray::set_state(true);
+                    t.log.push("connected".into());
+                }
+                ui.label(
+                    t.log
+                        .iter()
+                        .rev()
+                        .take(2)
+                        .cloned()
+                        .collect::<Vec<_>>()
+                        .join(" | "),
+                );
+            });
+        });
+}
+
+/// Desktop checks: on the third frame, saves a screenshot (header "W H\n", RGBA) and quits.
+fn shot_after_frames(ctx: &egui::Context, path: String) {
+    let n = ctx.data_mut(|d| {
+        let n: &mut u32 = d.get_temp_mut_or_default(egui::Id::unique("shot_frames"));
+        *n += 1;
+        *n
+    });
+    if n == 3 {
+        let c = ctx.clone();
+        ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(
+            egui::ScreenshotCallback::new(move |img| {
+                let [w, h] = img.resolution();
+                let mut raw = format!(
+                    "{w} {h}
+"
+                )
+                .into_bytes();
+                raw.extend(img.pixels().iter().flat_map(|c| c.to_array()));
+                std::fs::write(&path, raw).unwrap();
+                c.send_viewport_cmd(egui::ViewportCommand::Close);
+                c.request_repaint();
+            }),
+        ));
+    }
+    ctx.request_repaint();
+}
+
 /// Mirrors the Android IME buffer into the focused egui field. No-op on desktop.
 struct Ime {
     #[cfg(target_os = "android")]
@@ -473,16 +607,27 @@ fn load_han_font(ctx: &egui::Context) {
 
 #[cfg(not(target_os = "android"))]
 pub fn run_desktop() -> eframe::Result {
+    START.get_or_init(std::time::Instant::now);
+    mark("main");
     let opts = eframe::NativeOptions {
+        // CHARON_SYSFONTS=0 skips the background scan of every installed font.
+        system_font_fallback: std::env::var("CHARON_SYSFONTS").as_deref() != Ok("0"),
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1024.0, 768.0])
             .with_resizable(false),
+        // CHARON_RENDERER=glow picks OpenGL; the default is wgpu.
+        renderer: if std::env::var("CHARON_RENDERER").as_deref() == Ok("glow") {
+            eframe::Renderer::Glow
+        } else {
+            eframe::Renderer::Wgpu
+        },
         ..Default::default()
     };
     eframe::run_native(
         "Charon",
         opts,
         Box::new(|cc| {
+            mark("app create");
             Ok(Box::new(Probe::new(
                 cc,
                 Ime {
