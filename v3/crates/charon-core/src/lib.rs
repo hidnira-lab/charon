@@ -1,5 +1,6 @@
 //! charon core: the pure, platform free part of Charon.
 
+pub mod driver;
 pub mod import;
 pub mod ipc;
 pub mod machine;
