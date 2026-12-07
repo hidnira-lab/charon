@@ -1,9 +1,13 @@
 //! charon core: the pure, platform free part of Charon.
 
 pub mod ipc;
+pub mod machine;
+pub mod scenario;
 
+#[allow(clippy::all)] // generated code
 pub mod proto {
     include!(concat!(env!("OUT_DIR"), "/charon.v1.rs"));
+    include!(concat!(env!("OUT_DIR"), "/charon.v1.serde.rs"));
 }
 
 #[cfg(test)]

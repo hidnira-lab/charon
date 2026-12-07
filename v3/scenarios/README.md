@@ -1,8 +1,8 @@
 # scenarios
 
-Shared scenario files. One format, one source of truth. The same file drives three things: the state machine tests in `core/`, the fake core, and the UI integration tests (see CLAUDE.md section 8).
+Shared scenario files. One format, one source of truth. The same file drives three things: the state machine tests in `crates/charon-core`, the fake core, and the UI integration tests (see CLAUDE.md section 8).
 
-Status: 25 scenarios, all passing against the state machine (M1), and every step says what the app must show (the `ui` field below). The scenarios are the spec: change a scenario first, then the machine. The effect types listed below are now what the machine produces.
+Status: 31 scenarios, all passing against the state machine (`crates/charon-core`), and every step says what the app must show (the `ui` field below). The scenarios are the spec: change a scenario first, then the machine. The effect types listed below are now what the machine produces.
 
 ## Rules
 
@@ -60,7 +60,7 @@ Timer names used so far: `retry` (5 s between tries), `verify_timeout` (15 s), `
 
 ## What the app shows (`ui`)
 
-Every step also carries `"ui"`, the state the Home screen must show after that step. The Go tests check that the field is present and valid, and the Dart tests check that the app's `projectState` gives the same answer, both from the step's `expect` and from the real snapshots the fake core sends.
+Every step also carries `"ui"`, the state the Home screen must show after that step. The tests in `crates/charon-core` check that the field is present and valid. The v3 UI's projection will be checked against it, both from the step's `expect` and from the snapshots the fake core sends.
 
 The names are the states of the Home board in the Design artifact (its state dropdown), plus `disconnecting` from the tray flyout:
 
