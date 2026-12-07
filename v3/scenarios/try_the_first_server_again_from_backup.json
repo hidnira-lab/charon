@@ -1,0 +1,56 @@
+{
+  "name": "try the first server again from backup",
+  "description": "Charon is Up on the backup server SRV-02 and the user presses Try SRV-01. SRV-01 becomes the chosen server again, the tunnel to SRV-02 is stopped and SRV-01 is started. The first check on SRV-01 fails, so Charon holds traffic and keeps trying SRV-01: it does not go back to SRV-02 on its own before SRV-01 has used up its tries. The second try passes and the session is Up on SRV-01, no longer on a backup.",
+
+  "config": {
+    "version": 1,
+    "servers": [
+      { "id": "SRV-01", "display_name": "Fixture server one", "protocol": "PROTOCOL_VLESS_REALITY", "address": "192.0.2.10", "port": 443, "uuid": "00000000-0000-0000-0000-000000000001", "flow": "xtls-rprx-vision", "reality": { "public_key": "FIXTURE_PUBLIC_KEY_NOT_A_REAL_KEY", "short_id": "0000", "server_name": "example.com", "fingerprint": "chrome" }, "transport": "tcp", "country_code": "US" },
+      { "id": "SRV-02", "display_name": "Fixture server two", "protocol": "PROTOCOL_VLESS_REALITY", "address": "198.51.100.20", "port": 443, "uuid": "00000000-0000-0000-0000-000000000002", "flow": "xtls-rprx-vision", "reality": { "public_key": "FIXTURE_PUBLIC_KEY_NOT_A_REAL_KEY", "short_id": "0000", "server_name": "example.com", "fingerprint": "chrome" }, "transport": "tcp", "country_code": "ID" }
+    ],
+    "chosen_server_id": "SRV-01",
+    "settings": { "kill_switch": true, "auto_reconnect": true, "allow_local_network": true }
+  },
+  "saved": { "last_session_connected": true, "active_server_id": "SRV-02" },
+
+  "steps": [
+    { "at_ms": 0, "input": { "type": "ServiceStarted" },
+      "effects": [ { "type": "SetGate", "gate": "GATE_HELD" }, { "type": "StartXray", "server_id": "SRV-02" } ],
+      "ui": "reconnecting_held",
+      "expect": { "phase": "PHASE_RETRYING", "gate": "GATE_HELD", "on_backup": true } },
+    { "at_ms": 600, "input": { "type": "XrayStarted" },
+      "effects": [ { "type": "StartVerify", "server_id": "SRV-02" }, { "type": "SetTimer", "name": "verify_timeout", "after_ms": 15000 } ],
+      "ui": "reconnecting_held",
+      "expect": { "phase": "PHASE_RETRYING", "gate": "GATE_HELD" } },
+    { "at_ms": 2300, "input": { "type": "VerifyOk", "egress_address": "198.51.100.20", "latency_ms": 90 },
+      "effects": [ { "type": "CancelTimer", "name": "verify_timeout" }, { "type": "SetGate", "gate": "GATE_ARMED" }, { "type": "Notify", "kind": "NOTICE_RECONNECTED", "server_id": "SRV-02" } ],
+      "ui": "on_backup",
+      "expect": { "phase": "PHASE_UP", "gate": "GATE_ARMED", "active_server_id": "SRV-02", "on_backup": true } },
+
+    { "at_ms": 60000, "input": { "type": "TrySrv", "server_id": "SRV-01" },
+      "effects": [ { "type": "StopXray", "server_id": "SRV-02" }, { "type": "StartXray", "server_id": "SRV-01" } ],
+      "ui": "switching",
+      "expect": { "phase": "PHASE_SWITCHING", "gate": "GATE_ARMED", "active_server_id": "SRV-01", "chosen_server_id": "SRV-01", "on_backup": false } },
+    { "at_ms": 60600, "input": { "type": "XrayStarted" },
+      "effects": [ { "type": "StartVerify", "server_id": "SRV-01" }, { "type": "SetTimer", "name": "verify_timeout", "after_ms": 15000 } ],
+      "ui": "switching",
+      "expect": { "phase": "PHASE_SWITCHING" } },
+    { "at_ms": 62000, "input": { "type": "VerifyFailed", "reason": "FAILURE_TCP_TIMEOUT" },
+      "effects": [ { "type": "CancelTimer", "name": "verify_timeout" }, { "type": "StopXray", "server_id": "SRV-01" }, { "type": "SetGate", "gate": "GATE_HELD" }, { "type": "SetTimer", "name": "retry", "after_ms": 5000 }, { "type": "Notify", "kind": "NOTICE_TRAFFIC_HELD", "server_id": "SRV-01" } ],
+      "ui": "reconnecting_held",
+      "expect": { "phase": "PHASE_RETRYING", "gate": "GATE_HELD", "attempt": 2, "active_server_id": "SRV-01", "on_backup": false } },
+
+    { "at_ms": 67000, "input": { "type": "TimerFired", "name": "retry" },
+      "effects": [ { "type": "StartXray", "server_id": "SRV-01" } ],
+      "ui": "reconnecting_held",
+      "expect": { "phase": "PHASE_RETRYING", "gate": "GATE_HELD", "attempt": 2 } },
+    { "at_ms": 67600, "input": { "type": "XrayStarted" },
+      "effects": [ { "type": "StartVerify", "server_id": "SRV-01" }, { "type": "SetTimer", "name": "verify_timeout", "after_ms": 15000 } ],
+      "ui": "reconnecting_held",
+      "expect": { "phase": "PHASE_RETRYING", "gate": "GATE_HELD" } },
+    { "at_ms": 69400, "input": { "type": "VerifyOk", "egress_address": "192.0.2.10", "latency_ms": 120 },
+      "effects": [ { "type": "CancelTimer", "name": "verify_timeout" }, { "type": "SetGate", "gate": "GATE_ARMED" }, { "type": "Notify", "kind": "NOTICE_RECONNECTED", "server_id": "SRV-01" }, { "type": "SaveLastSession", "connected": true, "active_server_id": "SRV-01" } ],
+      "ui": "connected",
+      "expect": { "phase": "PHASE_UP", "gate": "GATE_ARMED", "active_server_id": "SRV-01", "on_backup": false, "attempt": 0 } }
+  ]
+}

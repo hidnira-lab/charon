@@ -264,7 +264,7 @@ mod tests {
     #[test]
     fn all_scenarios() {
         let scenarios = all();
-        assert_eq!(scenarios.len(), 31, "scenario files found");
+        assert_eq!(scenarios.len(), 34, "scenario files found");
         let mut failed = Vec::new();
         for (file, sc) in &scenarios {
             match run(sc) {

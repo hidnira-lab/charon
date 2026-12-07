@@ -2,7 +2,7 @@
 
 Shared scenario files. One format, one source of truth. The same file drives three things: the state machine tests in `crates/charon-core`, the fake core, and the UI integration tests (see CLAUDE.md section 8).
 
-Status: 31 scenarios, all passing against the state machine (`crates/charon-core`), and every step says what the app must show (the `ui` field below). The scenarios are the spec: change a scenario first, then the machine. The effect types listed below are now what the machine produces.
+Status: 34 scenarios, all passing against the state machine (`crates/charon-core`), and every step says what the app must show (the `ui` field below). The scenarios are the spec: change a scenario first, then the machine. The effect types listed below are now what the machine produces.
 
 ## Rules
 
