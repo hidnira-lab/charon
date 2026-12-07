@@ -3,6 +3,7 @@
 pub mod ipc;
 pub mod machine;
 pub mod scenario;
+pub mod xrayconfig;
 
 #[allow(clippy::all)] // generated code
 pub mod proto {
