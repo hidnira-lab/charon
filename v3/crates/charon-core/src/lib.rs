@@ -4,6 +4,7 @@ pub mod ipc;
 pub mod machine;
 pub mod quota;
 pub mod scenario;
+pub mod verify;
 pub mod xrayconfig;
 
 #[allow(clippy::all)] // generated code
