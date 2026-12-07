@@ -2,6 +2,7 @@
 
 pub mod ipc;
 pub mod machine;
+pub mod quota;
 pub mod scenario;
 pub mod xrayconfig;
 

@@ -8,6 +8,7 @@ use crate::proto::{
     Config, FailureReason, Gate, NoticeKind, Phase, Probe, QuotaLevel, Server, SessionEnd,
     Settings, Status,
 };
+use crate::quota;
 use serde::Deserialize;
 use std::sync::Arc;
 
@@ -862,18 +863,7 @@ impl Run {
             .server(&e.server_id)
             .and_then(|s| s.quota.as_ref())
             .map_or(0, |q| q.cap_gb);
-        // u128: a huge cap or counter must not overflow.
-        let cap = u128::from(cap_gb) * 1_000_000_000;
-        let counted = u128::from(e.counted_bytes);
-        let level = if cap == 0 {
-            QuotaLevel::QuotaNormal
-        } else if counted >= cap {
-            QuotaLevel::QuotaRed
-        } else if counted * 100 >= cap * 80 {
-            QuotaLevel::QuotaAmber
-        } else {
-            QuotaLevel::QuotaNormal
-        };
+        let level = quota::level(e.counted_bytes, cap_gb);
         if level == self.s.quota_level {
             return;
         }
