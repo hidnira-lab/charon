@@ -6,10 +6,9 @@
 //! pixel-art pace), nothing moves while the window is unfocused or minimized,
 //! and the scene is one CPU-drawn texture instead of thousands of rects.
 
-use crate::glass;
+use crate::{fonts, glass};
 use eframe::egui::{
-    self, Color32, ColorImage, FontData, FontDefinitions, FontFamily, FontId, Pos2, Rect,
-    TextureHandle, TextureOptions, pos2, vec2,
+    self, Color32, ColorImage, FontId, Pos2, Rect, TextureHandle, TextureOptions, pos2, vec2,
 };
 
 const FPS: f64 = 8.0;
@@ -25,37 +24,6 @@ pub struct Home {
     card: TextureHandle,
     tick: Option<u64>,
     reduce: bool,
-}
-
-pub fn fonts(ctx: &egui::Context, han: bool) {
-    let mut f = FontDefinitions::empty();
-    let font = |b: &'static [u8]| std::sync::Arc::new(FontData::from_static(b));
-    f.font_data.insert(
-        "inter".into(),
-        font(include_bytes!("../assets/fonts/Inter-Regular.ttf")),
-    );
-    f.font_data.insert(
-        "inter-sb".into(),
-        font(include_bytes!("../assets/fonts/Inter-SemiBold.ttf")),
-    );
-    f.font_data.insert(
-        "mono".into(),
-        font(include_bytes!("../assets/fonts/SpaceMono-Regular.ttf")),
-    );
-    f.families
-        .insert(FontFamily::Proportional, vec!["inter".into()]);
-    f.families
-        .insert(FontFamily::Monospace, vec!["mono".into(), "inter".into()]);
-    f.families
-        .insert(FontFamily::Name("semibold".into()), vec!["inter-sb".into()]);
-    if han && let Ok(b) = std::fs::read("C:/Windows/Fonts/msyh.ttc") {
-        f.font_data
-            .insert("han".into(), std::sync::Arc::new(FontData::from_owned(b)));
-        for fam in f.families.values_mut() {
-            fam.push("han".into());
-        }
-    }
-    ctx.set_fonts(f);
 }
 
 impl Home {
@@ -136,6 +104,7 @@ impl Home {
         let now = ctx.input(|i| i.time);
         let tick = (now * FPS) as u64;
         if self.tick.is_none() || (animate && self.tick != Some(tick)) {
+            let t0 = std::time::Instant::now();
             self.draw_scene(tick);
             self.scene
                 .set(self.scene_img.clone(), TextureOptions::NEAREST);
@@ -144,6 +113,9 @@ impl Home {
                 TextureOptions::LINEAR,
             );
             self.tick = Some(tick);
+            if std::env::var("CHARON_TIMING").is_ok() {
+                eprintln!("[scene] {:.2} ms", t0.elapsed().as_secs_f64() * 1000.0);
+            }
         }
         if animate {
             // Wake exactly on the next tick of the shared clock.
@@ -179,7 +151,7 @@ impl Home {
             pos2(36.0, 18.0),
             egui::Align2::LEFT_CENTER,
             "Charon",
-            FontId::new(16.0, FontFamily::Name("semibold".into())),
+            FontId::new(16.0, fonts::semibold()),
             Color32::from_gray(237),
         );
         for i in 0..6 {

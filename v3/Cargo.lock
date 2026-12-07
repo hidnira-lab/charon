@@ -698,6 +698,7 @@ dependencies = [
  "android_logger",
  "charon-core",
  "eframe",
+ "fontique",
  "jni",
  "libc",
  "log",

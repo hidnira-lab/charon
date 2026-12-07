@@ -11,8 +11,10 @@ use std::collections::VecDeque;
 #[cfg(target_os = "android")]
 use android_activity::AndroidApp;
 
+mod fonts;
 mod glass;
 mod home_mock;
+mod r2;
 #[cfg(windows)]
 mod tray;
 #[cfg(target_os = "android")]
@@ -52,18 +54,15 @@ impl Probe {
     fn new(cc: &eframe::CreationContext<'_>, ime: Ime) -> Self {
         #[cfg(target_os = "android")]
         vpn::watch(cc.egui_ctx.clone());
-        // CHARON_HOME=1 opens the R4 Home stand-in (CHARON_HAN=1 adds the Han font,
-        // CHARON_REDUCE=1 starts with reduced effects).
+        fonts::install(&cc.egui_ctx);
+        mark("fonts set");
+        // CHARON_HOME=1 opens the R4 Home stand-in (CHARON_REDUCE=1 starts with
+        // reduced effects).
         let home = std::env::var("CHARON_HOME").is_ok().then(|| {
-            home_mock::fonts(&cc.egui_ctx, std::env::var("CHARON_HAN").is_ok());
-            mark("fonts set");
             let h = home_mock::Home::new(&cc.egui_ctx, std::env::var("CHARON_REDUCE").is_ok());
             mark("home built (ambient textures)");
             h
         });
-        if home.is_none() {
-            load_han_font(&cc.egui_ctx);
-        }
         // Desktop: CHARON_R3=day|night opens the glass view static, CHARON_R3_SHOT=<file> screenshots it.
         let glass = std::env::var("CHARON_R3").ok().map(|t| {
             cc.egui_ctx.set_pixels_per_point(1.0);
@@ -123,12 +122,17 @@ impl Probe {
 }
 
 impl eframe::App for Probe {
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         if ctx.cumulative_frame_nr() < 2
             || std::env::var("CHARON_TIMING").as_deref() == Ok("frames")
         {
-            mark(&format!("frame {}", ctx.cumulative_frame_nr()));
+            // cpu: the previous frame's ui + tessellation time, as eframe measures it.
+            let cpu = frame.info().cpu_usage.unwrap_or(0.0) * 1000.0;
+            mark(&format!(
+                "frame {} cpu {cpu:.2} ms",
+                ctx.cumulative_frame_nr()
+            ));
         }
         #[cfg(windows)]
         if let Some(t) = &mut self.tray {
@@ -150,6 +154,13 @@ impl eframe::App for Probe {
         }
         if let Some(h) = &mut self.home {
             h.ui(ui);
+            if let Ok(path) = std::env::var("CHARON_SHOT") {
+                shot_after_frames(&ctx, path);
+            }
+            return;
+        }
+        if let Ok(runs) = std::env::var("CHARON_R2") {
+            r2::ui(ui, &runs);
             if let Ok(path) = std::env::var("CHARON_SHOT") {
                 shot_after_frames(&ctx, path);
             }
@@ -187,7 +198,6 @@ impl eframe::App for Probe {
         egui::ScrollArea::vertical().show(ui, |ui| {
             ui.add_space(24.0);
             if ui.button("R4 home").clicked() {
-                home_mock::fonts(ui.ctx(), false);
                 self.home = Some(home_mock::Home::new(ui.ctx(), false));
             }
             if ui.button("R3 glass").clicked() {
@@ -610,27 +620,6 @@ impl Ime {
     }
 }
 
-/// Han glyphs come from a system font for the probe. R2 bundles the board font.
-fn load_han_font(ctx: &egui::Context) {
-    let (path, index) = if cfg!(target_os = "android") {
-        ("/system/fonts/NotoSansCJK-Regular.ttc", 2) // face 2 = Simplified Chinese
-    } else {
-        ("C:/Windows/Fonts/msyh.ttc", 0)
-    };
-    let Ok(bytes) = std::fs::read(path) else {
-        log::warn!("no Han font at {path}");
-        return;
-    };
-    let mut data = egui::FontData::from_owned(bytes);
-    data.index = index;
-    let mut fonts = egui::FontDefinitions::default();
-    fonts.font_data.insert("han".into(), data.into());
-    for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
-        fonts.families.get_mut(&family).unwrap().push("han".into());
-    }
-    ctx.set_fonts(fonts);
-}
-
 #[cfg(not(target_os = "android"))]
 pub fn run_desktop() -> eframe::Result {
     START.get_or_init(std::time::Instant::now);
@@ -675,8 +664,27 @@ fn android_main(app: AndroidApp) {
     static ENTRIES: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
     let n = ENTRIES.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
     log::info!("android_main entry {n} in pid {}", std::process::id());
+    START.get_or_init(std::time::Instant::now);
+    // Probe switches: files/probe.conf holds NAME=value lines (CHARON_HOME,
+    // CHARON_RENDERER, CHARON_TIMING, ...), the same switches as desktop env vars.
+    if let Some(conf) = app
+        .internal_data_path()
+        .and_then(|d| std::fs::read_to_string(d.join("probe.conf")).ok())
+    {
+        for (k, v) in conf.lines().filter_map(|l| l.trim().split_once('=')) {
+            log::info!("probe.conf: {k}={v}");
+            // SAFETY: set once at start, before this code starts any thread that reads them.
+            unsafe { std::env::set_var(k, v) };
+        }
+    }
+    mark("android_main");
     let opts = eframe::NativeOptions {
         android_app: Some(app.clone()),
+        renderer: if std::env::var("CHARON_RENDERER").as_deref() == Ok("glow") {
+            eframe::Renderer::Glow
+        } else {
+            eframe::Renderer::Wgpu
+        },
         ..Default::default()
     };
     let res = eframe::run_native(

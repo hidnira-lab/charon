@@ -10,7 +10,6 @@
       .\perf-window.ps1 -Build      cargo build --release first, then measure
       .\perf-window.ps1             measure target\release\charon.exe
       .\perf-window.ps1 -Glow       OpenGL renderer instead of wgpu
-      .\perf-window.ps1 -Han        also load the Han font
       .\perf-window.ps1 -Reduce     start with reduced effects
       .\perf-window.ps1 -Exe X.exe  measure another build
       .\perf-window.ps1 -Runs 3     three runs, the table shows each, the verdict uses the median
@@ -30,7 +29,6 @@
 param(
     [string]$App = (Join-Path $PSScriptRoot '..'),
     [switch]$Glow,
-    [switch]$Han,
     [switch]$Reduce,
     [string]$Stage = ([IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..\..\charon-essential\charon-m2-test'))),
     [string]$Exe,
@@ -90,9 +88,8 @@ if ($Build) {
 $exe = if ($Exe) { $Exe } else { Join-Path $App 'target\release\charon.exe' }
 $env:CHARON_HOME = '1'
 $env:CHARON_RENDERER = if ($Glow) { 'glow' } else { 'wgpu' }
-if ($Han) { $env:CHARON_HAN = '1' } else { Remove-Item Env:CHARON_HAN -ErrorAction SilentlyContinue }
 if ($Reduce) { $env:CHARON_REDUCE = '1' } else { Remove-Item Env:CHARON_REDUCE -ErrorAction SilentlyContinue }
-Write-Host "renderer $env:CHARON_RENDERER, han $([bool]$Han), reduce $([bool]$Reduce)"
+Write-Host "renderer $env:CHARON_RENDERER, reduce $([bool]$Reduce)"
 if (-not (Test-Path $exe)) { throw "No release build at $exe. Run with -Build." }
 if (Get-Process -Name charon -ErrorAction SilentlyContinue) { throw 'A Charon window is already running. Quit it first (the second launch would only hand over to it).' }
 

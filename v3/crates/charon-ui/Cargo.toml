@@ -10,6 +10,8 @@ crate-type = ["rlib", "cdylib"]
 
 [dependencies]
 eframe = { version = "0.38", features = ["android-game-activity", "glow"] }
+# Already in the tree through eframe; used to pick the system Han faces.
+fontique = "0.13"
 log = "0.4"
 
 [target.'cfg(target_os = "android")'.dependencies]
