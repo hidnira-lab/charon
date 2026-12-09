@@ -3,6 +3,7 @@
 pub mod driver;
 pub mod import;
 pub mod ipc;
+pub mod logbuf;
 pub mod machine;
 pub mod quota;
 pub mod scenario;
