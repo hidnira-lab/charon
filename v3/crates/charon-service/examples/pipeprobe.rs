@@ -4,7 +4,10 @@
 //!   pipeprobe hello           HelloAck: service and Xray versions, phase, gate
 //!   pipeprobe status          the same, as the Hello status only
 //!   pipeprobe config          the saved config: server ids, count (no secrets)
-//!   pipeprobe connect | disconnect | check-update | rollback-core
+//!   pipeprobe connect         connect, wait for Up (or a failure), print the status
+//!   pipeprobe disconnect      disconnect, wait for Idle, print the status
+//!   pipeprobe killswitch on|off   change the setting (the config version goes up by one)
+//!   pipeprobe check-update | rollback-core
 //!   pipeprobe set-config-file <path>   a Config as JSON, sent as SetConfig
 //!
 //! The pipe name is CHARON_PIPE, else `\\.\pipe\charon`.
@@ -19,7 +22,8 @@ fn main() {
 fn main() {
     use charon_core::ipc;
     use charon_core::proto::{
-        Command, Config, Empty, Envelope, Hello, command::Kind as Cmd, envelope::Payload, response,
+        Command, Config, Empty, Envelope, Event, Hello, Phase, command::Kind as Cmd,
+        envelope::Payload, event, response,
     };
     use std::fs::OpenOptions;
 
@@ -67,12 +71,62 @@ fn main() {
         return;
     }
 
+    let mut next_id = 2;
+    let mut send = |pipe: &mut std::fs::File, kind: Cmd| {
+        let id = next_id;
+        next_id += 1;
+        ipc::write(
+            pipe,
+            &Envelope {
+                protocol_version: 1,
+                request_id: id,
+                payload: Some(Payload::Command(Command { kind: Some(kind) })),
+            },
+        )
+        .expect("send command");
+        id
+    };
+    // Reads until the answer to `id`; every status that goes by is remembered.
+    let mut last_status = status.clone();
+    let mut wait_answer = |pipe: &mut std::fs::File, id: u64| loop {
+        let env = ipc::read(pipe).expect("read answer");
+        match env.payload {
+            Some(Payload::Response(r)) if env.request_id == id => return r,
+            Some(Payload::Event(Event {
+                kind: Some(event::Kind::StatusChanged(s)),
+            })) => {
+                last_status = s;
+            }
+            _ => {}
+        }
+    };
+
     let kind = match what {
         "config" => Cmd::GetConfig(Empty {}),
         "connect" => Cmd::Connect(Empty {}),
         "disconnect" => Cmd::Disconnect(Empty {}),
         "check-update" => Cmd::CheckUpdate(Empty {}),
         "rollback-core" => Cmd::RollbackCore(Empty {}),
+        "killswitch" => {
+            let on = match args.get(1).map(String::as_str) {
+                Some("on") => true,
+                Some("off") => false,
+                _ => {
+                    eprintln!("usage: pipeprobe killswitch on|off");
+                    std::process::exit(2);
+                }
+            };
+            let id = send(&mut pipe, Cmd::GetConfig(Empty {}));
+            let Some(response::Kind::Config(mut cfg)) = wait_answer(&mut pipe, id).kind else {
+                println!("ERROR cannot read the config");
+                std::process::exit(1);
+            };
+            cfg.settings
+                .get_or_insert_with(Default::default)
+                .kill_switch = on;
+            cfg.version += 1;
+            Cmd::SetConfig(cfg)
+        }
         "set-config-file" => {
             let path = args.get(1).expect("a path");
             let raw = std::fs::read_to_string(path).expect("read the file");
@@ -83,21 +137,9 @@ fn main() {
             std::process::exit(2);
         }
     };
-    ipc::write(
-        &mut pipe,
-        &Envelope {
-            protocol_version: 1,
-            request_id: 2,
-            payload: Some(Payload::Command(Command { kind: Some(kind) })),
-        },
-    )
-    .expect("send command");
-    let answer = loop {
-        let env = ipc::read(&mut pipe).expect("read answer");
-        if let (Some(Payload::Response(r)), 2) = (env.payload, env.request_id) {
-            break r;
-        }
-    };
+    let id = send(&mut pipe, kind);
+    let answer = wait_answer(&mut pipe, id);
+    let accepted = matches!(answer.kind, Some(response::Kind::Ack(_)));
     match answer.kind {
         Some(response::Kind::Ack(_)) => println!("ACK"),
         Some(response::Kind::Error(e)) => println!("ERROR {:?} {}", e.code(), e.message_key),
@@ -121,4 +163,47 @@ fn main() {
         Some(response::Kind::Diagnostics(d)) => println!("DIAGNOSTICS {} bytes", d.len()),
         None => println!("EMPTY"),
     }
+
+    // A connect ends at Up, or back at Idle/Blocked with a reason; a disconnect at Idle.
+    let wanted: &[Phase] = match what {
+        "connect" => &[Phase::Up, Phase::Idle, Phase::Blocked],
+        "disconnect" => &[Phase::Idle],
+        _ => return,
+    };
+    if !accepted {
+        // Nothing was started, so there is nothing to wait for.
+        println!(
+            "STATUS phase={:?} gate={:?} failure={:?}",
+            last_status.phase(),
+            last_status.gate(),
+            last_status.last_failure()
+        );
+        return;
+    }
+    let started_idle = what == "connect" && last_status.phase() == Phase::Idle;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
+    // The first Idle of a connect is the state before it starts: wait for it to move.
+    let mut moved = !started_idle;
+    while std::time::Instant::now() < deadline {
+        let phase = last_status.phase();
+        if phase != Phase::Idle || what == "disconnect" {
+            moved = true;
+        }
+        if moved && wanted.contains(&phase) {
+            break;
+        }
+        let env = ipc::read(&mut pipe).expect("read event");
+        if let Some(Payload::Event(Event {
+            kind: Some(event::Kind::StatusChanged(s)),
+        })) = env.payload
+        {
+            last_status = s;
+        }
+    }
+    println!(
+        "STATUS phase={:?} gate={:?} failure={:?}",
+        last_status.phase(),
+        last_status.gate(),
+        last_status.last_failure()
+    );
 }
