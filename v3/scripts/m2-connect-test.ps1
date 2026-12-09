@@ -212,7 +212,7 @@ try {
         $held = Probe 'hello'
         $hs = LastStatus $held
         Write-Host "    a few seconds after the crash: $hs"
-        Check 'the service noticed: it was not Up, or it has already recovered' ($hs -and ((Field $hs 'failure') -eq 'AdapterFailed'))
+        Check 'the service noticed: it was not Up, or it has already recovered' ($hs -and ((Field $hs 'failure') -eq 'FailureAdapterFailed'))
         Write-Host '    waiting for the service to bring the tunnel back...'
         $recovered = $false
         for ($i = 0; $i -lt 6 -and -not $recovered; $i++) {
