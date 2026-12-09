@@ -206,7 +206,7 @@ fn a_client_says_hello_and_the_service_tells_who_it_is() {
     within(20, |site| {
         let run = site.start();
         let (mut ui, ack) = Client::hello(&site);
-        assert_eq!(ack.service_version, env!("CARGO_PKG_VERSION"));
+        assert_eq!(ack.service_version, crate::VERSION);
         // No xray.exe in the program folder: the pinned version is the fallback.
         assert_eq!(ack.xray_version, PINNED_XRAY_VERSION);
         assert_eq!(ack.status.unwrap().phase(), Phase::Idle);

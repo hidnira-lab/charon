@@ -148,7 +148,7 @@ pub fn start<E: Engine + 'static>(opts: Options, engine: E) -> Result<Running, S
     // so the version is what the binary says. The pinned one is the fallback.
     let xray_version =
         supervisor::xray_version(&xray_path).unwrap_or_else(|| PINNED_XRAY_VERSION.to_owned());
-    let service_version = env!("CARGO_PKG_VERSION");
+    let service_version = crate::VERSION;
 
     let core_log = Arc::new(Ring::new(LogSource::CharonCore));
     let access_log = Arc::new(Ring::new(LogSource::XrayAccess));
@@ -368,7 +368,7 @@ fn build_updater(
     let mut cfg = updater::Config::new(data_dir, Arc::new(HttpFetch));
     // The core that runs is the xray.exe of the program folder, so that is the one to swap.
     cfg.bin_dir = Some(program_dir.to_path_buf());
-    cfg.app_version = env!("CARGO_PKG_VERSION").to_owned();
+    cfg.app_version = crate::VERSION.to_owned();
     cfg.core_version = xray_version.to_owned();
     cfg.base_url = match &opts.update_url {
         Some(url) => url.trim().trim_end_matches('/').to_owned(),
