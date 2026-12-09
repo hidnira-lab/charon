@@ -9,4 +9,5 @@ pub mod stats;
 pub mod store;
 #[cfg(windows)]
 pub mod supervisor;
+pub mod wfp;
 pub mod xraylog;
