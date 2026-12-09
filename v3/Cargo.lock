@@ -703,6 +703,7 @@ dependencies = [
  "pbjson-build",
  "prost",
  "prost-build",
+ "ring",
  "rustls",
  "serde",
  "serde_json",

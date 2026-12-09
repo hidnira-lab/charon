@@ -8,6 +8,7 @@ pub mod logbuf;
 pub mod machine;
 pub mod quota;
 pub mod scenario;
+pub mod update;
 pub mod verify;
 pub mod xrayconfig;
 
