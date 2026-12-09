@@ -5,7 +5,8 @@
 //! Pure: bytes in, verdict out. No file, no network.
 
 use ring::digest::{SHA256, digest};
-use ring::signature::{ED25519, UnparsedPublicKey};
+use ring::rand::{SecureRandom, SystemRandom};
+use ring::signature::{ED25519, Ed25519KeyPair, KeyPair, UnparsedPublicKey};
 use serde::{Deserialize, Serialize};
 
 /// manifest.json is never bigger than this.
@@ -134,7 +135,7 @@ pub fn verify_manifest(manifest: &[u8], sig: &[u8], v: &Verifier) -> Result<Mani
     }
 
     let m: Manifest = serde_json::from_slice(manifest).map_err(|_| Error::MalformedManifest)?;
-    validate_fields(&m)?;
+    validate_manifest(&m)?;
     if m.sequence < v.current_sequence {
         return Err(Error::SequenceRollback);
     }
@@ -147,7 +148,8 @@ pub fn verify_manifest(manifest: &[u8], sig: &[u8], v: &Verifier) -> Result<Mani
     Ok(m)
 }
 
-fn validate_fields(m: &Manifest) -> Result<(), Error> {
+/// The fields every manifest must have; checked when it is built and when it is read.
+pub fn validate_manifest(m: &Manifest) -> Result<(), Error> {
     if m.version.trim().is_empty()
         || m.sequence == 0
         || m.core_version.trim().is_empty()
@@ -185,6 +187,33 @@ pub fn decode_signature(input: &[u8]) -> Result<Vec<u8>, Error> {
         Some(raw) if raw.len() == 64 => Ok(raw),
         _ => Err(Error::InvalidSignature),
     }
+}
+
+/// What the offline release tool writes for `charon-release.key`: the 64 bytes of
+/// Go's `ed25519.PrivateKey` (the seed, then the public key) as hex, so a key made
+/// by either side works with the other.
+pub fn generate_keypair() -> (String, String) {
+    let mut seed = [0u8; 32];
+    SystemRandom::new()
+        .fill(&mut seed)
+        .expect("the system has random bytes");
+    let pair = Ed25519KeyPair::from_seed_unchecked(&seed).expect("any 32 bytes are a seed");
+    let public = pair.public_key().as_ref();
+    (
+        encode_hex(&[&seed[..], public].concat()),
+        encode_hex(public),
+    )
+}
+
+/// The detached signature file: the hex of the signature and a newline. `private_key`
+/// is the hex of [`generate_keypair`] (or Go's private key).
+pub fn sign_manifest(manifest: &[u8], private_key: &str) -> Result<Vec<u8>, Error> {
+    let raw = decode_hex(private_key.trim())
+        .filter(|k| k.len() == 64)
+        .ok_or(Error::InvalidSignature)?;
+    let pair = Ed25519KeyPair::from_seed_and_public_key(&raw[..32], &raw[32..])
+        .map_err(|_| Error::InvalidSignature)?;
+    Ok(format!("{}\n", encode_hex(pair.sign(manifest).as_ref())).into_bytes())
 }
 
 /// The artifact is exactly the size and the SHA-256 the manifest says.
