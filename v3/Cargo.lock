@@ -710,6 +710,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "charon-service"
+version = "0.1.0"
+dependencies = [
+ "charon-core",
+ "prost",
+ "serde",
+ "serde_json",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "charon-ui"
 version = "0.1.0"
 dependencies = [
