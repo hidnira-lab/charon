@@ -7,6 +7,7 @@
 //!   pipeprobe connect         connect, wait for Up (or a failure), print the status
 //!   pipeprobe disconnect      disconnect, wait for Idle, print the status
 //!   pipeprobe killswitch on|off   change the setting (the config version goes up by one)
+//!   pipeprobe dns <address>|none   the custom DNS resolver of the tunnel
 //!   pipeprobe check-update | rollback-core
 //!   pipeprobe set-config-file <path>   a Config as JSON, sent as SetConfig
 //!
@@ -16,6 +17,22 @@
 fn main() {
     eprintln!("pipeprobe runs on Windows only");
     std::process::exit(1);
+}
+
+#[cfg(windows)]
+fn status_line(tag: &str, s: &charon_core::proto::Status) -> String {
+    format!(
+        "{tag} phase={:?} gate={:?} failure={:?} egress={} config_version={}",
+        s.phase(),
+        s.gate(),
+        s.last_failure(),
+        if s.egress_address.is_empty() {
+            "none"
+        } else {
+            &s.egress_address
+        },
+        s.config_version
+    )
 }
 
 #[cfg(windows)]
@@ -60,13 +77,11 @@ fn main() {
     let status = ack.status.clone().unwrap_or_default();
     if matches!(what, "hello" | "status") {
         println!(
-            "HELLO service={} xray={} protocol={} phase={:?} gate={:?} config_version={}",
+            "HELLO service={} xray={} protocol={} {}",
             ack.service_version,
             ack.xray_version,
             ack.protocol_version,
-            status.phase(),
-            status.gate(),
-            status.config_version
+            status_line("", &status).trim_start()
         );
         return;
     }
@@ -107,6 +122,24 @@ fn main() {
         "disconnect" => Cmd::Disconnect(Empty {}),
         "check-update" => Cmd::CheckUpdate(Empty {}),
         "rollback-core" => Cmd::RollbackCore(Empty {}),
+        "dns" => {
+            let dns = match args.get(1).map(String::as_str) {
+                Some("none") => String::new(),
+                Some(a) => a.to_string(),
+                None => {
+                    eprintln!("usage: pipeprobe dns <address>|none");
+                    std::process::exit(2);
+                }
+            };
+            let id = send(&mut pipe, Cmd::GetConfig(Empty {}));
+            let Some(response::Kind::Config(mut cfg)) = wait_answer(&mut pipe, id).kind else {
+                println!("ERROR cannot read the config");
+                std::process::exit(1);
+            };
+            cfg.settings.get_or_insert_with(Default::default).custom_dns = dns;
+            cfg.version += 1;
+            Cmd::SetConfig(cfg)
+        }
         "killswitch" => {
             let on = match args.get(1).map(String::as_str) {
                 Some("on") => true,
@@ -172,12 +205,7 @@ fn main() {
     };
     if !accepted {
         // Nothing was started, so there is nothing to wait for.
-        println!(
-            "STATUS phase={:?} gate={:?} failure={:?}",
-            last_status.phase(),
-            last_status.gate(),
-            last_status.last_failure()
-        );
+        println!("{}", status_line("STATUS", &last_status));
         return;
     }
     let started_idle = what == "connect" && last_status.phase() == Phase::Idle;
@@ -200,10 +228,5 @@ fn main() {
             last_status = s;
         }
     }
-    println!(
-        "STATUS phase={:?} gate={:?} failure={:?}",
-        last_status.phase(),
-        last_status.gate(),
-        last_status.last_failure()
-    );
+    println!("{}", status_line("STATUS", &last_status));
 }
