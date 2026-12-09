@@ -175,7 +175,11 @@ impl Rig {
                         stats: Box::new(Reader::new(|| Ok((0, 0)))),
                         store: Box::new(Store::with_cipher(dir, Box::new(Plain))),
                         clock: Box::new(TimerClock::new(move |t| timers.timer(t))),
-                        notifier: Box::new(PipeNotifier { server, core_log }),
+                        notifier: Box::new(PipeNotifier {
+                            server,
+                            core_log,
+                            updates: control.updates().clone(),
+                        }),
                     },
                     TimeZone::UTC,
                     false,
@@ -379,6 +383,53 @@ fn the_update_commands_are_unsupported_until_the_agent_exists() {
         let r = rig.cmd(kind);
         assert_eq!(error_of(&r).unwrap().code(), ErrorCode::ErrorUnsupported);
     }
+}
+
+/// Answers every update command with an ack, and counts the idle calls.
+#[derive(Default)]
+struct FakeUpdates {
+    idle: AtomicU32,
+    asked: AtomicU32,
+}
+
+impl UpdateApi for FakeUpdates {
+    fn handle(&self, cmd: &Cmd) -> Option<Response> {
+        self.asked.fetch_add(1, Ordering::SeqCst);
+        matches!(cmd, Cmd::CheckUpdate(_)).then(ack)
+    }
+    fn on_tunnel_idle(&self) {
+        self.idle.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+#[test]
+fn update_commands_go_to_the_agent_and_not_through_the_driver() {
+    let rig = Rig::new();
+    let api = Arc::new(FakeUpdates::default());
+    rig.control.updates().set(api.clone());
+    assert_eq!(rig.cmd(Cmd::CheckUpdate(Empty {})), ack());
+    assert_eq!(api.asked.load(Ordering::SeqCst), 1);
+    // The agent says it is not an update command: the answer is a plain ack.
+    assert_eq!(rig.cmd(Cmd::RollbackCore(Empty {})), ack());
+}
+
+#[test]
+fn the_agent_is_told_when_the_tunnel_becomes_idle_and_only_then() {
+    let rig = Rig::new();
+    let api = Arc::new(FakeUpdates::default());
+    rig.control.updates().set(api.clone());
+    assert!(rig.control.updates().is_idle());
+    rig.connect();
+    assert!(rig.control.updates().is_up());
+    assert_eq!(api.idle.load(Ordering::SeqCst), 0, "connecting is not idle");
+    assert_eq!(rig.cmd(Cmd::Disconnect(Empty {})), ack());
+    rig.wait("Idle", |s| s.phase() == Phase::Idle);
+    let end = Instant::now() + Duration::from_secs(5);
+    while api.idle.load(Ordering::SeqCst) == 0 && Instant::now() < end {
+        thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(api.idle.load(Ordering::SeqCst), 1);
+    assert!(rig.control.updates().is_idle());
 }
 
 #[test]

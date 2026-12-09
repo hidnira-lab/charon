@@ -20,9 +20,9 @@ use charon_core::proto::{
 };
 use charon_core::verify::{self, Verified};
 use std::net::SocketAddr;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, SyncSender};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -58,6 +58,63 @@ enum Msg {
     Stop,
 }
 
+/// What the update agent offers the pipe. It runs on the thread of the client that
+/// asked, not on the driver thread: a check or a core swap takes seconds, and the
+/// tunnel must not wait for it.
+pub trait UpdateApi: Send + Sync {
+    /// The answer to an update command, `None` for any other command.
+    fn handle(&self, cmd: &Cmd) -> Option<Response>;
+    /// The tunnel just became idle: apply what was queued.
+    fn on_tunnel_idle(&self);
+}
+
+/// The update agent once it exists (it is built after the [`Control`], from
+/// closures that use it), and the phase of the tunnel as the driver last
+/// announced it, for the rules of the agent.
+#[derive(Clone)]
+pub struct Updates {
+    api: Arc<OnceLock<Arc<dyn UpdateApi>>>,
+    phase: Arc<AtomicI32>,
+}
+
+impl Default for Updates {
+    fn default() -> Self {
+        Self {
+            api: Arc::default(),
+            phase: Arc::new(AtomicI32::new(Phase::Idle as i32)),
+        }
+    }
+}
+
+impl Updates {
+    pub fn set(&self, api: Arc<dyn UpdateApi>) {
+        let _ = self.api.set(api);
+    }
+
+    pub fn is_idle(&self) -> bool {
+        self.phase.load(Ordering::SeqCst) == Phase::Idle as i32
+    }
+
+    pub fn is_up(&self) -> bool {
+        self.phase.load(Ordering::SeqCst) == Phase::Up as i32
+    }
+
+    /// Called with each status the driver announces.
+    fn phase_is(&self, phase: i32) {
+        let before = self.phase.swap(phase, Ordering::SeqCst);
+        if before != Phase::Idle as i32
+            && phase == Phase::Idle as i32
+            && let Some(api) = self.api.get()
+        {
+            let api = api.clone();
+            // A core swap tries the new core for seconds: not on the driver thread.
+            let _ = thread::Builder::new()
+                .name("charon-update-idle".into())
+                .spawn(move || api.on_tunnel_idle());
+        }
+    }
+}
+
 /// The receiving end, owned by the driver thread.
 pub struct Inbox(Receiver<Msg>);
 
@@ -69,6 +126,7 @@ pub struct Control {
     tx: Sender<Msg>,
     service_version: Arc<str>,
     xray_version: Arc<Mutex<String>>,
+    updates: Updates,
 }
 
 impl Control {
@@ -79,9 +137,14 @@ impl Control {
                 tx,
                 service_version: service_version.into(),
                 xray_version: Arc::new(Mutex::new(xray_version.to_owned())),
+                updates: Updates::default(),
             },
             Inbox(rx),
         )
+    }
+
+    pub fn updates(&self) -> &Updates {
+        &self.updates
     }
 
     /// False when the driver thread is gone.
@@ -157,6 +220,20 @@ impl Handler for Control {
     }
 
     fn command(&self, cmd: Command) -> Response {
+        if let Some(kind) = &cmd.kind
+            && matches!(
+                kind,
+                Cmd::CheckUpdate(_)
+                    | Cmd::ApplyUpdate(_)
+                    | Cmd::RollbackCore(_)
+                    | Cmd::UpdateFileChunk(_)
+            )
+        {
+            return match self.updates.api.get() {
+                Some(api) => api.handle(kind).unwrap_or_else(ack),
+                None => refuse(ErrorCode::ErrorUnsupported, "error.unsupported"),
+            };
+        }
         self.ask(|reply| Msg::Command { cmd, reply })
             .unwrap_or_else(|| refuse(ErrorCode::ErrorInternal, "error.service.not_answering"))
     }
@@ -199,10 +276,12 @@ impl DriverVerifier for SessionVerifier {
 pub struct PipeNotifier {
     pub server: Server,
     pub core_log: Arc<Ring>,
+    pub updates: Updates,
 }
 
 impl Notifier for PipeNotifier {
     fn status(&mut self, status: &Status) {
+        self.updates.phase_is(status.phase);
         self.server.status(status);
     }
     fn notice(&mut self, notice: &Notice) {
@@ -378,7 +457,8 @@ impl Loop {
                 Err(e) => answer(response::Kind::Error(e)),
             },
             Some(Cmd::ExportDiagnostics(_)) => self.diagnostics(),
-            // The update agent is not part of the service yet (step 6).
+            // The update commands are answered by `Control` itself, on the thread of
+            // the client; one that reaches the loop has no agent to ask.
             Some(
                 Cmd::CheckUpdate(_)
                 | Cmd::ApplyUpdate(_)

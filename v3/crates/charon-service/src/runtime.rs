@@ -6,6 +6,7 @@
 //! the service control manager and the tests all use these two.
 
 use crate::clock::TimerClock;
+use crate::corecheck;
 use crate::hub::{
     Control, Parts, PipeNotifier, Platform, SessionVerifier, now_ms, spawn_loop, spawn_tickers,
 };
@@ -14,11 +15,13 @@ use crate::pipe::{Options as PipeOptions, Rings, Server};
 use crate::stats::Reader;
 use crate::store::Store;
 use crate::supervisor::{self, Supervisor};
+use crate::updater::{self, Agent, HttpFetch, Runner};
 use crate::wfp::{Engine, WfpGate, luid_by_name};
 use crate::{icmp, watch};
 use charon_core::driver::{Deps, Driver, Store as _, TunnelRunner};
 use charon_core::logbuf::Ring;
 use charon_core::machine::{Event, Kind};
+use charon_core::proto::{Command, Config as CharonConfig, Empty, command::Kind as Cmd, response};
 use charon_core::proto::{LogLevel, LogSource, Server as ProtoServer};
 use charon_core::verify;
 use charon_core::xrayconfig::DEFAULT_TUN_NAME;
@@ -53,6 +56,12 @@ pub struct Options {
     /// 0: a free port for each session (what a real run uses). A value pins it.
     pub socks_port: u16,
     pub egress_url: Option<String>,
+    /// Where updates are looked for. `None`: `CHARON_MANIFEST_BASE_URL`, else the
+    /// public releases. `Some("")`: nowhere (tests).
+    pub update_url: Option<String>,
+    /// Keys a manifest may be signed with. Empty: the two embedded release keys.
+    /// Not reachable from the command line: only tests set it.
+    pub update_keys: Vec<Vec<u8>>,
 }
 
 fn env_dir(var: &str, fallback: &str, leaf: &str) -> PathBuf {
@@ -86,6 +95,7 @@ pub struct Running {
     serve: Option<JoinHandle<()>>,
     driver: Option<JoinHandle<()>>,
     supervisor: Supervisor,
+    updater: Option<Runner>,
 }
 
 impl Running {
@@ -96,6 +106,9 @@ impl Running {
     /// Ends the driver, disconnects the clients, and stops Xray. The kill switch
     /// filters stay as they are: they are persistent on purpose.
     pub fn stop(mut self) {
+        if let Some(r) = self.updater.take() {
+            r.stop();
+        }
         self.control.stop();
         if let Some(t) = self.driver.take() {
             let _ = t.join();
@@ -224,7 +237,11 @@ pub fn start<E: Engine + 'static>(opts: Options, engine: E) -> Result<Running, S
                     stats: Box::new(Reader::adapter(DEFAULT_TUN_NAME)),
                     store: Box::new(Store::new(data_dir)),
                     clock: Box::new(TimerClock::new(move |t| timers.timer(t))),
-                    notifier: Box::new(PipeNotifier { server, core_log }),
+                    notifier: Box::new(PipeNotifier {
+                        server,
+                        core_log,
+                        updates: control.updates().clone(),
+                    }),
                 },
                 TimeZone::system(),
                 // Windows has no application rules: that path was dropped for good.
@@ -276,6 +293,28 @@ pub fn start<E: Engine + 'static>(opts: Options, engine: E) -> Result<Running, S
     control.event(Event::new(Kind::ServiceStarted));
     spawn_tickers(control.clone(), TICK);
 
+    // The agent asks the driver for the saved config through the same door as a
+    // client, so it starts after the driver does.
+    let update_runner = match build_updater(
+        &opts,
+        &control,
+        &server,
+        &core_log,
+        &data_dir,
+        &program_dir,
+        &xray_version,
+    ) {
+        Ok(agent) => {
+            control.updates().set(agent.clone());
+            Some(Runner::start(agent))
+        }
+        Err(e) => {
+            // Updates are not worth refusing to start for.
+            log(LogLevel::Error, &format!("update agent not started: {e}"));
+            None
+        }
+    };
+
     Ok(Running {
         control,
         server,
@@ -283,7 +322,150 @@ pub fn start<E: Engine + 'static>(opts: Options, engine: E) -> Result<Running, S
         serve: Some(serve),
         driver: Some(driver),
         supervisor,
+        updater: update_runner,
     })
+}
+
+/// The saved config, as a client would ask for it.
+fn saved_config(control: &Control) -> Option<CharonConfig> {
+    use crate::pipe::Handler;
+    match control
+        .command(Command {
+            kind: Some(Cmd::GetConfig(Empty {})),
+        })
+        .kind
+    {
+        Some(response::Kind::Config(c)) => Some(c),
+        _ => None,
+    }
+}
+
+/// The server a handshake test uses: the chosen one, else the first.
+fn server_to_try(cfg: &CharonConfig) -> Option<&charon_core::proto::Server> {
+    cfg.servers
+        .iter()
+        .find(|s| s.id == cfg.chosen_server_id)
+        .or_else(|| cfg.servers.first())
+}
+
+fn build_updater(
+    opts: &Options,
+    control: &Control,
+    server: &Server,
+    core_log: &Arc<Ring>,
+    data_dir: &std::path::Path,
+    program_dir: &std::path::Path,
+    xray_version: &str,
+) -> std::io::Result<Arc<Agent>> {
+    let egress = opts
+        .egress_url
+        .clone()
+        .unwrap_or_else(|| verify::DEFAULT_EGRESS_URL.to_owned());
+    let note = |level: LogLevel, core: &Arc<Ring>, text: &str| {
+        core.append(level as i32, text, now_ms());
+    };
+
+    let mut cfg = updater::Config::new(data_dir, Arc::new(HttpFetch));
+    // The core that runs is the xray.exe of the program folder, so that is the one to swap.
+    cfg.bin_dir = Some(program_dir.to_path_buf());
+    cfg.app_version = env!("CARGO_PKG_VERSION").to_owned();
+    cfg.core_version = xray_version.to_owned();
+    cfg.base_url = match &opts.update_url {
+        Some(url) => url.trim().trim_end_matches('/').to_owned(),
+        None => updater::manifest_base_url(
+            &std::env::var("CHARON_MANIFEST_BASE_URL").unwrap_or_default(),
+        ),
+    };
+    cfg.trusted_keys.clone_from(&opts.update_keys);
+    cfg.core_version_of = Some(Arc::new(supervisor::xray_version));
+    {
+        let c = control.clone();
+        cfg.on_core_version = Some(Arc::new(move |v| c.set_xray_version(v)));
+    }
+    {
+        let s = server.clone();
+        cfg.on_state = Arc::new(move |st| s.update_state(&st));
+    }
+    {
+        let u = control.updates().clone();
+        cfg.is_tunnel_idle = Arc::new({
+            let u = u.clone();
+            move || u.is_idle()
+        });
+        cfg.is_tunnel_up = Arc::new(move || u.is_up());
+    }
+    {
+        let c = control.clone();
+        cfg.settings = Arc::new(move || {
+            saved_config(&c)
+                .and_then(|cfg| cfg.settings)
+                .unwrap_or_default()
+        });
+    }
+    // A new core is accepted only when it takes every saved config (`xray run -test`),
+    // and, once swapped in, only when it passes the handshake against the chosen server.
+    {
+        let (c, core) = (control.clone(), core_log.clone());
+        cfg.validate_core = Some(Arc::new(move |candidate| {
+            let saved = saved_config(&c).unwrap_or_default();
+            // `-test` only reads the config: nothing binds, so the port is no matter.
+            let opts = charon_core::xrayconfig::Options {
+                socks_port: supervisor::DEFAULT_SOCKS_PORT,
+                ..Default::default()
+            };
+            let done = corecheck::test_saved_configs(candidate, &saved, &opts);
+            if done.is_ok() {
+                note(
+                    LogLevel::Info,
+                    &core,
+                    &format!(
+                        "update: the new core takes all {} saved configs",
+                        saved.servers.len()
+                    ),
+                );
+            }
+            done
+        }));
+    }
+    {
+        let (c, core) = (control.clone(), core_log.clone());
+        cfg.probe_core = Some(Arc::new(move |candidate| {
+            let saved = saved_config(&c).unwrap_or_default();
+            let Some(server) = server_to_try(&saved) else {
+                note(
+                    LogLevel::Info,
+                    &core,
+                    "update: no saved server, so the handshake of the new core was not tried",
+                );
+                return Ok(());
+            };
+            let log_core = core.clone();
+            let done = corecheck::probe_handshake(
+                candidate,
+                server,
+                &saved,
+                &egress,
+                Duration::from_secs(20),
+                Arc::new(move |m| note(LogLevel::Warn, &log_core, m)),
+            );
+            match &done {
+                Err(e) => note(
+                    LogLevel::Warn,
+                    &core,
+                    &format!(
+                        "update: the new core failed the handshake, the old one is put back ({e})"
+                    ),
+                ),
+                Ok(()) => note(
+                    LogLevel::Info,
+                    &core,
+                    "update: the new core passed the handshake",
+                ),
+            }
+            done
+        }));
+    }
+    Agent::new(cfg).map(Arc::new)
 }
 
 #[cfg(test)]

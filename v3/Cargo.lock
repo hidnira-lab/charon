@@ -717,8 +717,11 @@ dependencies = [
  "charon-core",
  "jiff",
  "prost",
+ "ring",
+ "rustls",
  "serde",
  "serde_json",
+ "ureq",
  "windows-service",
  "windows-sys 0.61.2",
 ]

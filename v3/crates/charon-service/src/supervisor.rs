@@ -34,7 +34,7 @@ use windows_sys::Win32::System::Threading::TerminateProcess;
 
 /// What `socks_addr` reports before any session started.
 pub const DEFAULT_SOCKS_PORT: u16 = 10808;
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+pub(crate) const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 /// Only this much of Xray's output is kept to find out why it died.
 const COLLECT_LIMIT: usize = 8192;
 
@@ -448,7 +448,7 @@ impl Drop for Job {
 /// service ends for any reason, a crash included, Windows closes the handle and
 /// ends Xray, so it can never outlive the service and block the next start with
 /// a port that is still in use.
-fn tie_to_service(process: HANDLE) -> Result<(), String> {
+pub(crate) fn tie_to_service(process: HANDLE) -> Result<(), String> {
     static JOB: std::sync::OnceLock<Result<Job, String>> = std::sync::OnceLock::new();
     JOB.get_or_init(|| Job::kill_on_close().map_err(|e| e.to_string()))
         .as_ref()

@@ -3,6 +3,8 @@
 //! and tested everywhere.
 
 pub mod clock;
+#[cfg(windows)]
+pub mod corecheck;
 pub mod hub;
 #[cfg(windows)]
 pub mod icmp;
@@ -15,6 +17,7 @@ pub mod stats;
 pub mod store;
 #[cfg(windows)]
 pub mod supervisor;
+pub mod updater;
 pub mod watch;
 pub mod wfp;
 pub mod xraylog;

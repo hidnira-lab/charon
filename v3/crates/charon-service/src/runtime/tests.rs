@@ -10,8 +10,9 @@ use charon_core::driver::{Gate, Store as DriverStore};
 use charon_core::ipc;
 use charon_core::machine::Saved;
 use charon_core::proto::{
-    Command, Config, Empty, Envelope, Event as UiEvent, FailureReason, Hello, HelloAck, Phase,
-    Protocol, Reality, Response, Settings, Status, command::Kind as Cmd, envelope::Payload, event,
+    ApplyUpdate, ApplyWhen, Command, Config, Empty, Envelope, ErrorCode, Event as UiEvent,
+    FailureReason, Hello, HelloAck, Phase, Protocol, Reality, Response, Settings, Status,
+    UpdateFileChunk, UpdateKind, UpdateStage, command::Kind as Cmd, envelope::Payload, event,
     response,
 };
 use std::fs::{File, OpenOptions};
@@ -72,6 +73,8 @@ impl Site {
             program_dir: Some(self.program.clone()),
             pipe_name: Some(self.pipe.clone()),
             installing_user_sid: Some(current_user_sid().unwrap()),
+            // No test looks for updates on the internet.
+            update_url: Some(String::new()),
             ..Default::default()
         }
     }
@@ -252,7 +255,12 @@ fn the_config_is_not_on_disk_in_the_clear() {
 
         let mut seen = 0;
         for entry in std::fs::read_dir(&site.data).unwrap() {
-            let bytes = std::fs::read(entry.unwrap().path()).unwrap();
+            let path = entry.unwrap().path();
+            // The staging and bin folders are the updater's.
+            if path.is_dir() {
+                continue;
+            }
+            let bytes = std::fs::read(path).unwrap();
             seen += 1;
             let text = String::from_utf8_lossy(&bytes);
             assert!(!text.contains("00000000-0000-0000-0000-000000000001"));
@@ -349,5 +357,220 @@ fn filters_of_a_session_that_ended_connected_stay_through_a_restart() {
             !engine.specs().is_empty(),
             "the kill switch was dropped at start"
         );
+    });
+}
+
+// Updates, end to end: a release server on loopback, a manifest signed with a
+// test key, the real pipe, the real agent. Only the key and the address differ
+// from a real run.
+
+/// Serves fixed files over plain HTTP on loopback; anything else is 404.
+fn release_server(files: std::collections::HashMap<&'static str, Vec<u8>>) -> String {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut s) = stream else { return };
+            let mut buf = [0u8; 2048];
+            let n = s.read(&mut buf).unwrap_or(0);
+            let head = String::from_utf8_lossy(&buf[..n]).into_owned();
+            let path = head
+                .split_whitespace()
+                .nth(1)
+                .unwrap_or("/")
+                .trim_start_matches('/')
+                .to_owned();
+            let reply = match files.get(path.as_str()) {
+                Some(body) => {
+                    let mut r = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    )
+                    .into_bytes();
+                    r.extend_from_slice(body);
+                    r
+                }
+                None => b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    .to_vec(),
+            };
+            let _ = s.write_all(&reply);
+        }
+    });
+    format!("http://{addr}")
+}
+
+#[test]
+fn a_release_is_found_a_core_file_is_checked_and_swapped_and_the_service_reports_the_new_version() {
+    use charon_core::update::{Artifact, Manifest, encode_hex, pack_bundle, sha256_hex};
+    use ring::signature::{Ed25519KeyPair, KeyPair};
+
+    within(60, |site| {
+        let key = Ed25519KeyPair::from_seed_unchecked(&[5; 32]).unwrap();
+        let (old_core, new_core, installer) = (
+            b"old core".to_vec(),
+            b"new core 27".to_vec(),
+            b"installer".to_vec(),
+        );
+        std::fs::write(site.program.join("xray.exe"), &old_core).unwrap();
+
+        let art = |kind: &str, name: &str, data: &[u8]| Artifact {
+            platform: crate::updater::PLATFORM_ID.into(),
+            kind: kind.into(),
+            name: name.into(),
+            size: data.len() as i64,
+            sha256: sha256_hex(data),
+            url: String::new(),
+        };
+        let manifest = serde_json::to_vec_pretty(&Manifest {
+            version: "99.0.0".into(),
+            min_version: "0.1.0".into(),
+            sequence: 7,
+            commit: "0000000".into(),
+            core_version: "27.0.0".into(),
+            core_sha256: sha256_hex(&new_core),
+            artifacts: vec![
+                art("core", "xray-windows-amd64.exe", &new_core),
+                art("app", "Charon-Setup.exe", &installer),
+            ],
+            ..Default::default()
+        })
+        .unwrap();
+        let sig = format!("{}\n", encode_hex(key.sign(&manifest).as_ref())).into_bytes();
+
+        let base = release_server(std::collections::HashMap::from([
+            ("manifest.json", manifest.clone()),
+            ("manifest.json.sig", sig.clone()),
+        ]));
+        let mut opts = site.options();
+        opts.update_url = Some(base);
+        opts.update_keys = vec![key.public_key().as_ref().to_vec()];
+        let run = start(opts, MemoryEngine::default()).unwrap();
+        let (mut ui, hello) = Client::hello(&site);
+        assert_eq!(hello.xray_version, PINNED_XRAY_VERSION);
+
+        // The check finds both.
+        let got = ui.call(Cmd::CheckUpdate(Empty {}));
+        let Some(response::Kind::UpdateState(app)) = got.kind else {
+            panic!("{got:?}")
+        };
+        assert_eq!(
+            (app.stage(), app.new_version.as_str()),
+            (UpdateStage::UpdateAvailable, "99.0.0")
+        );
+
+        // The same core bytes in a bundle, as a manual file: staged, then swapped.
+        let bundle = pack_bundle(&manifest, &sig, &new_core);
+        let got = ui.call(Cmd::UpdateFileChunk(UpdateFileChunk {
+            kind: UpdateKind::Core as i32,
+            offset: 0,
+            data: bundle,
+            last: true,
+        }));
+        let Some(response::Kind::UpdateState(staged)) = got.kind else {
+            panic!("{got:?}")
+        };
+        assert_eq!(staged.stage(), UpdateStage::UpdateReady);
+        assert_eq!(
+            std::fs::read(site.program.join("xray.exe")).unwrap(),
+            old_core
+        );
+
+        let got = ui.call(Cmd::ApplyUpdate(ApplyUpdate {
+            kind: UpdateKind::Core as i32,
+            when: ApplyWhen::ApplyNow as i32,
+        }));
+        let Some(response::Kind::UpdateState(done)) = got.kind else {
+            panic!("{got:?}")
+        };
+        assert_eq!(
+            (done.stage(), done.current_version.as_str()),
+            (UpdateStage::UpdateUpdated, "27.0.0")
+        );
+        assert_eq!(
+            std::fs::read(site.program.join("xray.exe")).unwrap(),
+            new_core
+        );
+        assert_eq!(
+            std::fs::read(site.program.join("xray.prev.exe")).unwrap(),
+            old_core
+        );
+
+        // The next Hello says which core runs now.
+        drop(ui);
+        let (_, hello) = Client::hello(&site);
+        assert_eq!(hello.xray_version, "27.0.0");
+
+        // And one tap puts the old core back.
+        let (mut ui, _) = Client::hello(&site);
+        let got = ui.call(Cmd::RollbackCore(Empty {}));
+        let Some(response::Kind::UpdateState(back)) = got.kind else {
+            panic!("{got:?}")
+        };
+        assert_eq!(back.stage(), UpdateStage::UpdateRolledBack);
+        assert_eq!(
+            std::fs::read(site.program.join("xray.exe")).unwrap(),
+            old_core
+        );
+        drop(ui);
+        run.stop();
+    });
+}
+
+#[test]
+fn a_release_signed_by_nobody_we_trust_is_refused_over_the_pipe() {
+    use charon_core::update::{Manifest, encode_hex};
+    use ring::signature::Ed25519KeyPair;
+
+    within(30, |site| {
+        let stranger = Ed25519KeyPair::from_seed_unchecked(&[6; 32]).unwrap();
+        let manifest = serde_json::to_vec(&Manifest {
+            version: "99.0.0".into(),
+            sequence: 7,
+            core_version: "27.0.0".into(),
+            core_sha256: "0".repeat(64),
+            ..Default::default()
+        })
+        .unwrap();
+        let sig = format!("{}\n", encode_hex(stranger.sign(&manifest).as_ref())).into_bytes();
+        let base = release_server(std::collections::HashMap::from([
+            ("manifest.json", manifest),
+            ("manifest.json.sig", sig),
+        ]));
+        let mut opts = site.options();
+        opts.update_url = Some(base); // the embedded release keys stay in charge
+        let run = start(opts, MemoryEngine::default()).unwrap();
+        let (mut ui, _) = Client::hello(&site);
+        let got = ui.call(Cmd::CheckUpdate(Empty {}));
+        let Some(response::Kind::Error(e)) = got.kind else {
+            panic!("{got:?}")
+        };
+        assert_eq!(
+            (e.code(), e.message_key.as_str()),
+            (
+                ErrorCode::ErrorUpdateSignatureInvalid,
+                "error.update.signature_invalid"
+            )
+        );
+        drop(ui);
+        run.stop();
+    });
+}
+
+#[test]
+fn without_a_source_the_check_says_so_instead_of_trying_the_internet() {
+    within(20, |site| {
+        let run = site.start();
+        let (mut ui, _) = Client::hello(&site);
+        let got = ui.call(Cmd::CheckUpdate(Empty {}));
+        let Some(response::Kind::UpdateState(st)) = got.kind else {
+            panic!("{got:?}")
+        };
+        assert_eq!(
+            (st.stage(), st.failure_key.as_str()),
+            (UpdateStage::UpdateCannotCheck, "error.update.no_source")
+        );
+        drop(ui);
+        run.stop();
     });
 }
