@@ -517,6 +517,101 @@ fn a_release_is_found_a_core_file_is_checked_and_swapped_and_the_service_reports
     });
 }
 
+/// Runs the pipe probe of the end to end scripts (examples/pipeprobe.rs, built by
+/// `cargo test` next to the tests) against this site's service.
+fn probe(site: &Site, args: &[&str]) -> Vec<String> {
+    let exe = std::env::current_exe()
+        .unwrap()
+        .parent()
+        .and_then(|deps| deps.parent())
+        .unwrap()
+        .join("examples")
+        .join("pipeprobe.exe");
+    let out = std::process::Command::new(&exe)
+        .args(args)
+        .env("CHARON_PIPE", &site.pipe)
+        .output()
+        .unwrap_or_else(|e| panic!("{}: {e}", exe.display()));
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .map(str::to_owned)
+        .collect()
+}
+
+#[test]
+fn the_probe_of_the_scripts_reads_updates_logs_and_a_missing_rollback_from_the_real_service() {
+    use charon_core::update::{Artifact, Manifest, encode_hex, sha256_hex};
+    use ring::signature::{Ed25519KeyPair, KeyPair};
+
+    within(60, |site| {
+        let key = Ed25519KeyPair::from_seed_unchecked(&[6; 32]).unwrap();
+        let core = b"core 27".to_vec();
+        let art = |kind: &str, name: &str, data: &[u8]| Artifact {
+            platform: crate::updater::PLATFORM_ID.into(),
+            kind: kind.into(),
+            name: name.into(),
+            size: data.len() as i64,
+            sha256: sha256_hex(data),
+            url: String::new(),
+        };
+        let manifest = serde_json::to_vec_pretty(&Manifest {
+            version: "99.0.0".into(),
+            min_version: "0.1.0".into(),
+            sequence: 3,
+            commit: "0000000".into(),
+            core_version: "27.0.0".into(),
+            core_sha256: sha256_hex(&core),
+            artifacts: vec![
+                art("core", "xray-windows-amd64.exe", &core),
+                art("app", "Charon-Setup.exe", b"installer"),
+            ],
+            ..Default::default()
+        })
+        .unwrap();
+        let sig = format!("{}\n", encode_hex(key.sign(&manifest).as_ref())).into_bytes();
+        let base = release_server(std::collections::HashMap::from([
+            ("manifest.json", manifest),
+            ("manifest.json.sig", sig),
+        ]));
+        let mut opts = site.options();
+        opts.update_url = Some(base);
+        opts.update_keys = vec![key.public_key().as_ref().to_vec()];
+        let run = start(opts, MemoryEngine::default()).unwrap();
+
+        // The update events reach a second connection of the probe, for both kinds.
+        let lines = probe(&site, &["check-update"]);
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.starts_with("CORE stage=UpdateAvailable") && l.contains("new=27.0.0")),
+            "{lines:?}"
+        );
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.starts_with("APP stage=UpdateAvailable") && l.contains("new=99.0.0")),
+            "{lines:?}"
+        );
+
+        // The history of the service log comes with the subscription.
+        let lines = probe(&site, &["logs", "20"]);
+        assert!(lines.iter().any(|l| l.starts_with("LOG ")), "{lines:?}");
+
+        // There is no previous core yet.
+        let lines = probe(&site, &["rollback-core"]);
+        assert_eq!(
+            lines,
+            ["E2E rollback ERROR error.update.no_previous_core"],
+            "{lines:?}"
+        );
+
+        // A refused command does not make the probe wait for a status.
+        let lines = probe(&site, &["disconnect"]);
+        assert!(lines[0].starts_with("ERROR "), "{lines:?}");
+        run.stop();
+    });
+}
+
 #[test]
 fn a_release_signed_by_nobody_we_trust_is_refused_over_the_pipe() {
     use charon_core::update::{Manifest, encode_hex};
