@@ -69,8 +69,9 @@ $nosocks = Join-Path $serve 'xray-fake-nosocks-windows-amd64.exe'
 $badcfg = Join-Path $serve 'xray-fake-badconfig-windows-amd64.exe'
 Push-Location $v3
 try {
-    cargo build --release -p charon-service --example fakecore
-    Assert-Ok 'cargo build fakecore'
+    # The test also runs pipeprobe and wfpcheck: built here, so a stale copy is never what is tested.
+    cargo build --release -p charon-service --example fakecore --example pipeprobe --example wfpcheck
+    Assert-Ok 'cargo build test tools'
 } finally { Pop-Location }
 $fake = Join-Path $v3 'target\release\examples\fakecore.exe'
 # Windows ignores what follows the end of an exe, so the text is the only difference between the two.
