@@ -13,7 +13,10 @@ param(
     [string]$OutDir = "dist",
     [string]$SignKeyPath = "",
     # Package without the window (the UI is not finished): only for testing the packaging.
-    [switch]$SkipUi
+    [switch]$SkipUi,
+    # The Flutter window of v2 on top of the Rust service, for the window tests of F2.
+    # Goes away when the egui window (F3) is what ships.
+    [switch]$V2Window
 )
 
 $ErrorActionPreference = "Stop"
@@ -62,7 +65,7 @@ try {
     Assert-Ok "cargo build charon-service"
     cargo build --release -p charon-core --bin charon-sign
     Assert-Ok "cargo build charon-sign"
-    if (-not $SkipUi) {
+    if (-not $SkipUi -and -not $V2Window) {
         cargo build --release -p charon-ui --bin charon
         Assert-Ok "cargo build charon-ui"
     }
@@ -75,7 +78,17 @@ Copy-Item (Join-Path $rel "charon-sign.exe") $distDir
 foreach ($f in @("charon-service.exe", "charon-release.exe")) {
     Copy-Item (Join-Path $rel $f) $stage
 }
-if ($SkipUi) {
+if ($V2Window) {
+    $app = Join-Path (Split-Path -Parent $v3Root) "v2\app"
+    Push-Location $app
+    try {
+        flutter build windows --release --build-name=$Version --dart-define=CHARON_VERSION=$Version
+        Assert-Ok "flutter build windows"
+    } finally {
+        Pop-Location
+    }
+    Copy-Item -Path (Join-Path $app "build\windows\x64\runner\Release\*") -Destination $stage -Recurse -Force
+} elseif ($SkipUi) {
     Write-Warning "SkipUi: the installer has no charon.exe window, only for testing the packaging."
 } else {
     Copy-Item (Join-Path $rel "charon.exe") $stage

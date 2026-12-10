@@ -27,7 +27,9 @@ param(
     [string]$StartXraySha256 = 'fc58c39ee2f2717b4c54d28d374362389e5319b20ae44aea76ea45a5243ec827',
     # Build the installers WITH the window (charon.exe). The v3 window is not finished,
     # so the default is without it.
-    [switch]$WithWindow
+    [switch]$WithWindow,
+    # Build the installers with the Flutter window of v2, for m2-update-ui-test.ps1.
+    [switch]$V2Window
 )
 
 $ErrorActionPreference = 'Stop'
@@ -39,13 +41,14 @@ $e2e = Join-Path $v3 $Out
 # A one element array from an if would unroll to a string, and splatting a string breaks.
 $skip = @()
 if (-not $WithWindow) { $skip = @('-SkipUi') }
+if ($V2Window) { $skip = @('-V2Window') }
 $pkg = Join-Path $PSScriptRoot 'package-release.ps1'
 
 Write-Host '==> 1/5  the 0.1.0 release (dist/): the build the test goes back to at the end'
 & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $pkg -Version '0.1.0' -Sequence 1 @skip
 Assert-Ok 'package-release 0.1.0'
 
-Write-Host "==> 2/5  a 0.1.1 test installer (not for release$(if (-not $WithWindow) { ': no window in it' }))"
+Write-Host "==> 2/5  a 0.1.1 test installer (not for release$(if ($skip -contains '-SkipUi') { ': no window in it' }))"
 & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $pkg -Version '0.1.1' -Sequence 13 -OutDir $Out @skip
 Assert-Ok 'package-release 0.1.1'
 
