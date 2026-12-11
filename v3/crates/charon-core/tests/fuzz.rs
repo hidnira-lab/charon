@@ -3,7 +3,7 @@
 //! `CHARON_FUZZ_ITERS`. It is blind (not coverage guided), the targets in
 //! `v3/fuzz` do that where libFuzzer builds (Linux).
 
-use charon_core::import::parse_vless_link;
+use charon_core::import::{parse_vless_link, parse_xray_json};
 use charon_core::proto::Config;
 use charon_core::xrayconfig::{Options, build, validate_config};
 
@@ -95,11 +95,12 @@ fn the_link_importer_survives_random_text() {
         "vless://00000000-0000-0000-0000-000000000001@[2001:db8::10]:8443/?type=raw&security=reality&pbk=KEY&sni=example.com",
         "vless://00000000-0000-0000-0000-000000000001@vpn.example.com?security=reality&pbk=K%2BY&flow=#%E6%97%A5",
         "vmess://ZHVtbXk=",
+        r#"{"outbounds":[{"tag":"Home","protocol":"vless","settings":{"vnext":[{"address":"198.51.100.1","port":443,"users":[{"id":"00000000-0000-0000-0000-000000000001"}]}]},"streamSettings":{"security":"reality","realitySettings":{"publicKey":"KEY","shortId":"6ba8","serverName":"example.com"}}}]}"#,
     ]
     .iter()
     .map(|s| s.as_bytes().to_vec())
     .collect();
-    let interesting: [&[u8]; 12] = [
+    let interesting: [&[u8]; 17] = [
         b"%",
         b"%FF",
         b"%00",
@@ -112,13 +113,23 @@ fn the_link_importer_survives_random_text() {
         b"&=",
         "é日".as_bytes(),
         b"99999999999999999999",
+        b"{",
+        b"[[[[[[[[",
+        b"\"",
+        b"null",
+        b"\\u0000",
     ];
     let mut rng = Rng(0x2545_F491_4F6C_DD1D);
     let mut built = 0;
     for _ in 0..iterations() {
         let data = rng.mutate(&seeds, &interesting);
         let link = String::from_utf8_lossy(&data);
-        let Ok(server) = parse_vless_link(&link, "SRV-01") else {
+        let parsed = if link.trim_start().starts_with('{') {
+            parse_xray_json(&link, "SRV-01")
+        } else {
+            parse_vless_link(&link, "SRV-01")
+        };
+        let Ok(server) = parsed else {
             continue;
         };
         assert!((1..=65535).contains(&server.port), "{link:?}");

@@ -2,12 +2,17 @@
 //! builds into an Xray config.
 #![no_main]
 
-use charon_core::import::parse_vless_link;
+use charon_core::import::{parse_vless_link, parse_xray_json};
 use charon_core::proto::Config;
 use charon_core::xrayconfig::{Options, build, validate_config};
 
-libfuzzer_sys::fuzz_target!(|link: &str| {
-    let Ok(server) = parse_vless_link(link, "SRV-01") else {
+libfuzzer_sys::fuzz_target!(|text: &str| {
+    let parsed = if text.trim_start().starts_with('{') {
+        parse_xray_json(text, "SRV-01")
+    } else {
+        parse_vless_link(text, "SRV-01")
+    };
+    let Ok(server) = parsed else {
         return;
     };
     assert!((1..=65535).contains(&server.port));
