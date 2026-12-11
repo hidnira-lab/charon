@@ -3,7 +3,7 @@
 //! with real connections that they block and permit what they should, and removes
 //! them again. Not shipped. Needs an elevated shell, and the other VPN closed.
 //!
-//!   cargo run -p charon-service --example wfpcheck -- check [--armed]
+//!   cargo run -p charon-service --example wfpcheck -- check [--armed | --large]
 //!   cargo run -p charon-service --example wfpcheck -- hold --persist
 //!   cargo run -p charon-service --example wfpcheck -- list
 //!   cargo run -p charon-service --example wfpcheck -- release
@@ -12,6 +12,9 @@
 //! also after Ctrl+C or a failed step. A connection that WFP blocks fails at
 //! once with "permission denied" (WSAEACCES); one that is only unreachable times
 //! out. That difference is the proof, so no internet is needed.
+//!
+//! `--large` arms with 1000 direct ranges, the most a config may hold, and also
+//! proves that the last of them is permitted.
 
 #[cfg(not(windows))]
 fn main() {
@@ -26,7 +29,8 @@ fn main() {
 #[cfg(windows)]
 mod app {
     use charon_core::driver::Gate;
-    use charon_core::proto::{Config, Server};
+    use charon_core::proto::{Config, Rule, RuleKind, Server, SplitTunnel};
+    use charon_core::xrayconfig::MAX_RULES;
     use charon_service::wfp::{RealEngine, WfpGate};
     use std::io::ErrorKind;
     use std::net::{SocketAddr, TcpListener, TcpStream};
@@ -38,6 +42,11 @@ mod app {
     const BLOCKED: &str = "192.0.2.1:443";
     /// The one server the sets permit. TEST-NET-3 is never routed either.
     const PERMITTED: &str = "203.0.113.1:443";
+
+    /// The `i`th direct range of `--large`, in the benchmark network 198.18/15.
+    fn direct(i: usize) -> String {
+        format!("198.18.{}.{}", i / 256, i % 256)
+    }
 
     static INTERRUPTED: AtomicBool = AtomicBool::new(false);
 
@@ -59,16 +68,18 @@ mod app {
             }
             Some("hold") if flag("--persist") => {
                 must(release(&gate), "clean start");
-                must(install(&gate, false), "hold");
+                must(install(&gate, false, false), "hold");
                 println!(
                     "HELD and persistent: the network is cut except loopback, DHCP and {PERMITTED}."
                 );
                 println!("Reboot to test, then run `list`, and `release` to end it.");
                 list(&gate);
             }
-            Some("check") => check(&gate, flag("--armed")),
+            Some("check") => check(&gate, flag("--armed"), flag("--large")),
             _ => {
-                eprintln!("usage: wfpcheck check [--armed] | hold --persist | list | release");
+                eprintln!(
+                    "usage: wfpcheck check [--armed | --large] | hold --persist | list | release"
+                );
                 std::process::exit(2);
             }
         }
@@ -105,8 +116,20 @@ mod app {
         }
     }
 
-    fn install(gate: &WfpGate<RealEngine>, armed: bool) -> Result<(), String> {
-        let cfg = config();
+    fn install(gate: &WfpGate<RealEngine>, armed: bool, large: bool) -> Result<(), String> {
+        let mut cfg = config();
+        if large {
+            cfg.split = Some(SplitTunnel {
+                all_except_listed: (0..MAX_RULES)
+                    .map(|i| Rule {
+                        kind: RuleKind::RuleCidr as i32,
+                        value: direct(i),
+                        ..Default::default()
+                    })
+                    .collect(),
+                ..Default::default()
+            });
+        }
         let mut g = gate.clone();
         if armed {
             g.arm(&cfg, cfg.servers.first())
@@ -148,7 +171,8 @@ mod app {
         }
     }
 
-    fn check(gate: &WfpGate<RealEngine>, armed: bool) {
+    fn check(gate: &WfpGate<RealEngine>, armed: bool, large: bool) {
+        let armed = armed || large; // the direct ranges are only in the Armed set
         // SAFETY: registers a handler that only sets a flag.
         unsafe { SetConsoleCtrlHandler(Some(on_ctrl), 1) };
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -166,13 +190,28 @@ mod app {
         );
 
         println!("{mode}: installing");
-        if let Err(e) = install(gate, armed) {
+        let started = Instant::now();
+        if let Err(e) = install(gate, armed, large) {
             let _ = release(gate);
             eprintln!("wfpcheck: install failed: {e}");
             std::process::exit(1);
         }
+        let took = started.elapsed();
         let n = must(gate.installed(), "list").len();
-        t.expect(n > 0, "filters are installed", format!("{n} filters"));
+        let least = if large { MAX_RULES } else { 1 };
+        t.expect(
+            n >= least,
+            "filters are installed",
+            format!("{n} filters in {took:?}"),
+        );
+        if large {
+            let (r, took) = probe(&format!("{}:443", direct(MAX_RULES - 1)));
+            t.expect(
+                !is_blocked(&r),
+                "the last direct range is PERMITTED (not blocked)",
+                describe(&r, took),
+            );
+        }
 
         let (r, took) = probe(BLOCKED);
         t.expect(

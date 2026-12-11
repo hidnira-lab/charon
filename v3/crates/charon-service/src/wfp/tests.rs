@@ -1,5 +1,6 @@
 use super::*;
 use charon_core::proto::{Rule, Settings, SplitTunnel};
+use charon_core::xrayconfig::{MAX_RULES, MAX_SERVERS};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 const XRAY: &str = r"C:\Program Files\Charon\xray.exe";
@@ -207,6 +208,57 @@ fn the_same_address_is_permitted_once() {
     cfg.servers[1].address = "192.0.2.10".into();
     g.arm(&cfg, cfg.servers.first()).unwrap();
     assert_eq!(count(&mem, Kind::ServerIp), 1);
+}
+
+/// The biggest config validation allows must still arm: every CIDR rule is one
+/// filter, on top of the servers, the local network and the TUN.
+#[test]
+fn the_largest_allowed_config_arms() {
+    let (mut g, mem) = gate(Some(XRAY));
+    g.set_tun_lookup("charon0", |_| Some(7));
+    // Every saved server is a name with several addresses.
+    g.set_lookup_ip(|h| {
+        let n: u16 = h.trim_start_matches('s').parse().unwrap();
+        (0..8u16)
+            .map(|i| IpAddr::from([0x2001, 0xdb8, 0, 0, 0, 0, n, i]))
+            .collect()
+    });
+    let mut cfg = fixture(true);
+    cfg.servers = (0..MAX_SERVERS)
+        .map(|i| server(&format!("SRV-{i}"), &format!("s{i}")))
+        .collect();
+    cfg.split.as_mut().unwrap().all_except_listed = (0..MAX_RULES)
+        .map(|i| Rule {
+            kind: ProtoRule::RuleCidr as i32,
+            value: format!("2001:db8:{i:x}::/48"),
+            ..Default::default()
+        })
+        .collect();
+    g.arm(&cfg, cfg.servers.first()).unwrap();
+    assert_eq!(count(&mem, Kind::SplitDirectIp), MAX_RULES);
+    assert_eq!(count(&mem, Kind::ServerIp), MAX_SERVERS * 8);
+}
+
+#[test]
+fn the_sweep_covers_the_v2_keys_and_every_filter_above_them() {
+    let swept = |present: &[std::ops::Range<usize>]| {
+        let mut seen = Vec::new();
+        sweep(|i| {
+            seen.push(i);
+            Ok(present.iter().any(|r| r.contains(&i)))
+        })
+        .unwrap();
+        seen
+    };
+    // Nothing there, and a small set: exactly the v2 window and one probe above.
+    assert_eq!(swept(&[]).len(), V2_FILTERS + 1);
+    assert_eq!(swept(std::slice::from_ref(&(0..20))).len(), V2_FILTERS + 1);
+    // A large set is walked to its end.
+    assert_eq!(swept(std::slice::from_ref(&(0..900))).last(), Some(&900));
+    // v2 replaced a large set with a small one: it left everything above 255.
+    assert_eq!(swept(&[0..20, 256..900]).last(), Some(&900));
+    // An error stops the sweep.
+    assert!(sweep(|_| Err("boom".into())).is_err());
 }
 
 #[test]

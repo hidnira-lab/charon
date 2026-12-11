@@ -147,6 +147,35 @@ impl FilterSpec {
     }
 }
 
+/// How many filter keys v2 owns, and all that v2 and its release tool sweep.
+const V2_FILTERS: usize = 256;
+
+/// The largest set. Validation allows 1000 CIDR rules and 32 servers (a server
+/// name can have several addresses), plus a few dozen fixed filters.
+const MAX_FILTERS: usize = 2048;
+
+/// Visits the filter indexes that may exist: all of v2's, then on for as long as
+/// the last one was there. A set always goes in from 0 without gaps, in one
+/// transaction. `visit` says whether it found a filter.
+fn sweep(mut visit: impl FnMut(usize) -> Result<bool, String>) -> Result<(), String> {
+    for i in 0..MAX_FILTERS {
+        if !visit(i)? && i >= V2_FILTERS {
+            break;
+        }
+    }
+    Ok(())
+}
+
+fn check_size(specs: &[FilterSpec]) -> Result<(), String> {
+    if specs.len() > MAX_FILTERS {
+        return Err(format!(
+            "too many WFP filters ({} > {MAX_FILTERS})",
+            specs.len()
+        ));
+    }
+    Ok(())
+}
+
 /// The WFP transaction and object calls, so the filter sets and the rollback
 /// rules can be tested without administrator rights.
 pub trait Engine: Send {
@@ -513,6 +542,7 @@ impl MemoryEngine {
 
 impl Engine for MemoryEngine {
     fn apply(&mut self, specs: &[FilterSpec]) -> Result<(), String> {
+        check_size(specs)?;
         let mut s = self.state();
         if s.fail_on_apply {
             return Err("simulated WFP transaction error".into());

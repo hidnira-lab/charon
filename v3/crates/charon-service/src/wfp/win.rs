@@ -1,7 +1,7 @@
 //! The calls into `fwpuclnt.dll`. Needs administrator rights or LocalSystem to
 //! change anything. Ported from `v2/platform/windows/wfp/engine_windows.go`.
 
-use super::{Action, Engine, FilterSpec, Layer};
+use super::{Action, Engine, FilterSpec, Layer, check_size, sweep};
 use std::ffi::c_void;
 use std::mem::zeroed;
 use std::ptr::{null, null_mut};
@@ -15,15 +15,13 @@ use windows_sys::Win32::NetworkManagement::WindowsFilteringPlatform as w;
 use windows_sys::Win32::System::Rpc::RPC_C_AUTHN_WINNT;
 use windows_sys::core::GUID;
 
-/// Filter keys are `PROVIDER_BASE + index`. Every set is rebuilt from index 0,
-/// and every index is deleted before a new set goes in.
-const MAX_FILTERS: usize = 256;
-
 /// Tags every WFP object of Charon. Same value as v2.
 const PROVIDER: GUID = GUID::from_u128(0xc4a20701_8b4e_4d19_9a31_0000c4a20701);
 /// The sublayer that holds the kill switch filters. Same value as v2.
 const SUBLAYER: GUID = GUID::from_u128(0xc4a20702_8b4e_4d19_9a31_0000c4a20702);
 
+/// Filter keys are a fixed base plus the index. Every set is rebuilt from index
+/// 0, and the old one is deleted before the new one goes in.
 fn filter_key(index: usize) -> GUID {
     GUID {
         data1: 0xc4a2_0710 + index as u32,
@@ -123,15 +121,15 @@ impl Drop for Txn<'_> {
 }
 
 fn delete_all_filters(s: &Session) -> Result<(), String> {
-    for i in 0..MAX_FILTERS {
+    sweep(|i| {
         let key = filter_key(i);
         // SAFETY: a valid engine handle and key.
         let rc = unsafe { w::FwpmFilterDeleteByKey0(s.0, &key) };
         if rc != 0 && !is(rc, FWP_E_FILTER_NOT_FOUND) {
             return Err(format!("FwpmFilterDeleteByKey0 failed: 0x{rc:08x}"));
         }
-    }
-    Ok(())
+        Ok(rc == 0)
+    })
 }
 
 /// The Windows Filtering Platform itself.
@@ -139,12 +137,7 @@ pub struct RealEngine;
 
 impl Engine for RealEngine {
     fn apply(&mut self, specs: &[FilterSpec]) -> Result<(), String> {
-        if specs.len() > MAX_FILTERS {
-            return Err(format!(
-                "too many WFP filters ({} > {MAX_FILTERS})",
-                specs.len()
-            ));
-        }
+        check_size(specs)?;
         let s = Session::open()?;
         let txn = Txn::begin(&s)?;
         delete_all_filters(&s)?;
@@ -207,13 +200,13 @@ impl Engine for RealEngine {
     fn list(&mut self) -> Result<Vec<String>, String> {
         let s = Session::open()?;
         let mut found = Vec::new();
-        for i in 0..MAX_FILTERS {
+        sweep(|i| {
             let key = filter_key(i);
             let mut f: *mut w::FWPM_FILTER0 = null_mut();
             // SAFETY: a valid handle and key; `f` is an output.
             let rc = unsafe { w::FwpmFilterGetByKey0(s.0, &key, &mut f) };
             if rc != 0 || f.is_null() {
-                continue;
+                return Ok(false);
             }
             // SAFETY: WFP returned a filter whose name is a NUL terminated string;
             // the filter is released once read.
@@ -228,7 +221,8 @@ impl Engine for RealEngine {
                 let mut raw = f.cast::<c_void>();
                 w::FwpmFreeMemory0(&mut raw);
             }
-        }
+            Ok(true)
+        })?;
         Ok(found)
     }
 }
