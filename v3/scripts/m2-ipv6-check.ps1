@@ -35,11 +35,26 @@ function Fetch([string]$label, [string[]]$extra) {
     Write-Host ("    {0,-22} {1}" -f $label, (($out | ForEach-Object { "$_" }) -join ' | '))
 }
 
+# Two public IPv6 addresses, no names, so DNS cannot be the reason. Two, because a network
+# may not reach one of them even without a tunnel (seen with the first from a mobile line).
+$Literals = @('2606:4700:4700::1111', '2400:3200::1')
+
+# True when the address answers with any HTTP status.
+function Reach([string]$ip) {
+    $out = & curl.exe -sS -6 -k -m 8 -o NUL -w '%{http_code} after %{time_total}s' "https://[$ip]/" 2>&1
+    $text = ($out | ForEach-Object { "$_" }) -join ' | '
+    Write-Host ("    {0,-22} {1}" -f $ip, $text)
+    return ($text -match '(^|\| )[1-5]\d\d after')
+}
+
 try {
     if (@(Get-Process CharonVPN -ErrorAction SilentlyContinue).Count -gt 0) {
         Write-Host 'The v1 app is running. Quit it first.' -ForegroundColor Yellow
         return
     }
+    Write-Host '=== baseline: IPv6 without the tunnel'
+    [void](Probe 'disconnect' 60)
+    $base = @($Literals | Where-Object { Reach $_ })
     Write-Host "=== kill switch $KillSwitch"
     [void](Probe "killswitch $KillSwitch")
     Write-Host '=== connect'
@@ -59,17 +74,16 @@ try {
     Fetch 'forced IPv4 (-4)' @('-4')
     Fetch 'forced IPv6 (-6)' @('-6')
     Fetch 'system choice again' @()
-    # A leak probe: an IPv6 address, no name, so DNS cannot be the reason. It must NOT
-    # answer. If the PC has no IPv6 at all it fails for that reason and proves nothing.
-    $hasV6 = @(Get-NetRoute -AddressFamily IPv6 -DestinationPrefix '::/0' -ErrorAction SilentlyContinue).Count -gt 0
-    Write-Host "    this PC has an IPv6 default route: $hasV6"
-    $probe = & curl.exe -sS -6 -m 8 --ssl-no-revoke -o NUL -w '%{http_code}' 'https://[2606:4700:4700::1111]/cdn-cgi/trace' 2>&1 | ForEach-Object { "$_" }
-    if (($probe -join '') -match '^200') {
-        Write-Host '    IPv6 LEAK: an IPv6 address answered while connected' -ForegroundColor Red
-    } elseif ($hasV6) {
-        Write-Host "    no leak: the IPv6 literal did not answer ($($probe -join ' | '))" -ForegroundColor Green
+    # The leak probe: the same addresses as before the connect. They must NOT answer now.
+    # If none answered without the tunnel either, the silence proves nothing.
+    Write-Host '=== IPv6 while connected'
+    $leak = @($Literals | Where-Object { Reach $_ })
+    if ($leak.Count -gt 0) {
+        Write-Host "    FAIL  IPv6 LEAK: answered while connected: $($leak -join ', ')" -ForegroundColor Red
+    } elseif ($base.Count -gt 0) {
+        Write-Host "    PASS  no leak: $($base -join ', ') answered without the tunnel, nothing while connected" -ForegroundColor Green
     } else {
-        Write-Host "    the IPv6 literal did not answer, but this PC has no IPv6, so that proves nothing ($($probe -join ' | '))" -ForegroundColor Yellow
+        Write-Host '    NOT PROVEN  no address answered without the tunnel either' -ForegroundColor Yellow
     }
     Write-Host '    verbose, system choice:'
     & curl.exe -sS -v -m 12 --ssl-no-revoke -o NUL "https://$Name/cdn-cgi/trace" 2>&1 |
