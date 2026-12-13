@@ -1,0 +1,10 @@
+[package]
+name = "charon-fake"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+charon-core = { path = "../charon-core" }
+charon-service = { path = "../charon-service" }

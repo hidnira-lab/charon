@@ -9,6 +9,9 @@ publish.workspace = true
 crate-type = ["rlib", "cdylib"]
 
 [dependencies]
+charon-core = { path = "../charon-core" }
+# The pipe: its `Conn` trait, and on Windows the client end.
+charon-service = { path = "../charon-service" }
 eframe = { version = "0.38", features = ["android-game-activity", "glow"] }
 # Already in the tree through eframe; used to pick the system Han faces.
 fontique = "0.13"
@@ -19,7 +22,6 @@ android_logger = "0.15"
 android-activity = { version = "0.6", features = ["game-activity"] }
 jni = "0.22"
 libc = "0.2"
-charon-core = { path = "../charon-core" }
 
 [[bin]]
 name = "charon"
@@ -30,3 +32,6 @@ tray-icon = "0.28"
 tauri-winrt-notification = "0.8"
 raw-window-handle = "0.6"
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging"] }
+
+[target.'cfg(windows)'.dev-dependencies]
+charon-fake = { path = "../charon-fake" }

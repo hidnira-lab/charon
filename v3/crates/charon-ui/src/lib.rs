@@ -11,6 +11,7 @@ use std::collections::VecDeque;
 #[cfg(target_os = "android")]
 use android_activity::AndroidApp;
 
+pub mod client;
 mod fonts;
 mod glass;
 mod home_mock;

@@ -711,6 +711,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "charon-fake"
+version = "0.1.0"
+dependencies = [
+ "charon-core",
+ "charon-service",
+]
+
+[[package]]
 name = "charon-service"
 version = "0.1.0"
 dependencies = [
@@ -733,6 +741,8 @@ dependencies = [
  "android-activity",
  "android_logger",
  "charon-core",
+ "charon-fake",
+ "charon-service",
  "eframe",
  "fontique",
  "jni",

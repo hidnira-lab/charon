@@ -1,0 +1,240 @@
+//! The window's side of the IPC: one thread keeps a connection to the service,
+//! does the handshake, folds answers and events into a [`Snapshot`] and wakes
+//! the window. Commands go out on a second thread, so the window never waits.
+//!
+//! The service is the authority: nothing here guesses what a command will do.
+
+use charon_core::ipc;
+use charon_core::proto::{
+    Command, Config, ConfigResult, Empty, Envelope, Error, Hello, Notice, Quota, Status,
+    Subscription, Throughput, Topic, UpdateKind, UpdateState, command::Kind as Cmd,
+    envelope::Payload, event, response,
+};
+use charon_service::pipe::Conn;
+use std::collections::BTreeMap;
+use std::io::{self, Read, Write};
+use std::sync::mpsc::{self, Sender};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::thread;
+use std::time::Duration;
+
+const PROTOCOL: u32 = 1;
+const RETRY: Duration = Duration::from_secs(1);
+
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub enum Link {
+    /// No service yet, or the connection went away. Tried again every second.
+    #[default]
+    Connecting,
+    Ready,
+    /// No shared protocol version. The number is the newest the service speaks.
+    NeedsUpdate {
+        service_protocol: u32,
+    },
+}
+
+/// Everything the service has told so far.
+#[derive(Clone, Default)]
+pub struct Snapshot {
+    pub link: Link,
+    pub service_version: String,
+    pub xray_version: String,
+    pub status: Status,
+    pub config: Config,
+    pub throughput: Option<Throughput>,
+    pub quotas: BTreeMap<String, Quota>,
+    pub core_update: Option<UpdateState>,
+    pub app_update: Option<UpdateState>,
+    pub config_result: Option<ConfigResult>,
+    /// Waiting for the window to take them.
+    pub notices: Vec<Notice>,
+    /// The last command the service refused.
+    pub error: Option<Error>,
+}
+
+#[derive(Default)]
+struct Shared {
+    snapshot: Mutex<Snapshot>,
+    out: Mutex<Option<Sender<Cmd>>>,
+}
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+#[derive(Clone)]
+pub struct Client(Arc<Shared>);
+
+impl Client {
+    /// `connect` opens one connection to the service; `wake` asks the window for
+    /// a new frame. The threads live as long as the process.
+    pub fn start(
+        connect: impl Fn() -> io::Result<Arc<dyn Conn>> + Send + 'static,
+        wake: impl Fn() + Send + 'static,
+    ) -> Self {
+        let shared = Arc::new(Shared::default());
+        let s = shared.clone();
+        thread::Builder::new()
+            .name("charon-client".into())
+            .spawn(move || {
+                loop {
+                    if let Ok(conn) = connect() {
+                        let _ = session(&s, &conn, &wake);
+                        conn.close();
+                        *lock(&s.out) = None;
+                        let mut snap = lock(&s.snapshot);
+                        if snap.link == Link::Ready {
+                            snap.link = Link::Connecting;
+                            snap.throughput = None;
+                        }
+                        drop(snap);
+                        wake();
+                    }
+                    thread::sleep(RETRY);
+                }
+            })
+            .expect("spawn client thread");
+        Self(shared)
+    }
+
+    pub fn snapshot(&self) -> Snapshot {
+        lock(&self.0.snapshot).clone()
+    }
+
+    pub fn take_notices(&self) -> Vec<Notice> {
+        std::mem::take(&mut lock(&self.0.snapshot).notices)
+    }
+
+    /// False when there is no connection: nothing was sent.
+    pub fn send(&self, cmd: Cmd) -> bool {
+        lock(&self.0.out)
+            .as_ref()
+            .is_some_and(|tx| tx.send(cmd).is_ok())
+    }
+}
+
+struct Io<'a>(&'a dyn Conn);
+
+impl Read for Io<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.0.read(buf)
+    }
+}
+
+impl Write for Io<'_> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.0.write_all(buf)?;
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// One connection, from Hello until it breaks.
+fn session(shared: &Shared, conn: &Arc<dyn Conn>, wake: &impl Fn()) -> io::Result<()> {
+    let mut io = Io(&**conn);
+    ipc::write(
+        &mut io,
+        &Envelope {
+            protocol_version: PROTOCOL,
+            request_id: 1,
+            payload: Some(Payload::Hello(Hello {
+                min_protocol_version: PROTOCOL,
+                max_protocol_version: PROTOCOL,
+                app_version: env!("CARGO_PKG_VERSION").into(),
+                client_kind: "ui".into(),
+            })),
+        },
+    )?;
+    let ack = loop {
+        if let Some(Payload::HelloAck(a)) = ipc::read(&mut io)?.payload {
+            break a;
+        }
+    };
+    if ack.error.is_some() {
+        lock(&shared.snapshot).link = Link::NeedsUpdate {
+            service_protocol: ack.protocol_version,
+        };
+        wake();
+        return Ok(());
+    }
+
+    let (tx, rx) = mpsc::channel::<Cmd>();
+    let writer = conn.clone();
+    thread::Builder::new()
+        .name("charon-client-writer".into())
+        .spawn(move || {
+            for (id, kind) in (2..).zip(rx) {
+                let env = Envelope {
+                    protocol_version: PROTOCOL,
+                    request_id: id,
+                    payload: Some(Payload::Command(Command { kind: Some(kind) })),
+                };
+                if ipc::write(&mut Io(&*writer), &env).is_err() {
+                    writer.close();
+                    break;
+                }
+            }
+        })
+        .expect("spawn client writer thread");
+    let _ = tx.send(Cmd::GetConfig(Empty {}));
+    let _ = tx.send(Cmd::Subscribe(Subscription {
+        topics: vec![Topic::Throughput as i32],
+        ..Default::default()
+    }));
+    *lock(&shared.out) = Some(tx.clone());
+
+    let mut version = ack.config_version;
+    {
+        let mut snap = lock(&shared.snapshot);
+        snap.link = Link::Ready;
+        snap.service_version = ack.service_version;
+        snap.xray_version = ack.xray_version;
+        snap.status = ack.status.unwrap_or_default();
+    }
+    wake();
+
+    loop {
+        let env = ipc::read(&mut io)?;
+        let mut snap = lock(&shared.snapshot);
+        match env.payload {
+            Some(Payload::Event(e)) => match e.kind {
+                Some(event::Kind::StatusChanged(s)) => {
+                    // Another client, or the service itself, changed the config.
+                    if s.config_version != version {
+                        version = s.config_version;
+                        let _ = tx.send(Cmd::GetConfig(Empty {}));
+                    }
+                    snap.status = s;
+                }
+                Some(event::Kind::Notice(n)) => snap.notices.push(n),
+                Some(event::Kind::Throughput(t)) => snap.throughput = Some(t),
+                Some(event::Kind::QuotaChanged(q)) => {
+                    snap.quotas.insert(q.server_id.clone(), q);
+                }
+                Some(event::Kind::ConfigResult(r)) => snap.config_result = Some(r),
+                Some(event::Kind::UpdateState(u)) => fold_update(&mut snap, u),
+                // Ping, and log lines that nobody subscribed to yet.
+                _ => continue,
+            },
+            Some(Payload::Response(r)) => match r.kind {
+                Some(response::Kind::Config(c)) => snap.config = c,
+                Some(response::Kind::Error(e)) => snap.error = Some(e),
+                Some(response::Kind::UpdateState(u)) => fold_update(&mut snap, u),
+                _ => continue,
+            },
+            _ => continue,
+        }
+        drop(snap);
+        wake();
+    }
+}
+
+fn fold_update(snap: &mut Snapshot, u: UpdateState) {
+    match u.kind() {
+        UpdateKind::Core => snap.core_update = Some(u),
+        UpdateKind::App => snap.app_update = Some(u),
+        UpdateKind::Unspecified => {}
+    }
+}

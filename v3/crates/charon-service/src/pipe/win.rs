@@ -179,6 +179,21 @@ impl Conn for PipeConn {
     }
 }
 
+/// The client end of the pipe, for the window. Overlapped like the server end,
+/// so a waiting read does not hold up a write. The anonymous level is all the
+/// server needs, and gives nothing to a process that squats on the name.
+pub fn connect(pipe_name: &str) -> io::Result<PipeConn> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::os::windows::io::IntoRawHandle;
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .custom_flags(FILE_FLAG_OVERLAPPED)
+        .security_qos_flags(0)
+        .open(pipe_name)?;
+    PipeConn::new(Handle(file.into_raw_handle()))
+}
+
 /// `D:P(A;;GA;;;SY)(A;;GA;;;BA)` plus read and write for the installing user.
 pub fn pipe_sddl(user_sid: &str) -> Result<String, String> {
     let sid = user_sid.trim();
