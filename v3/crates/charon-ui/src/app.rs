@@ -8,6 +8,7 @@
 use crate::client::{Client, Link, Snapshot};
 use crate::home::{Frame, Home};
 use crate::home_view::{Do, HomeView, clock};
+use crate::servers::{self, Servers};
 use crate::shell::{Action, Model, Page, Shell, rect, text};
 use crate::split::{self, Split};
 use crate::theme::{Colors, DARK, LIGHT};
@@ -32,6 +33,7 @@ pub struct App {
     shell: Shell,
     home: Home,
     split: Split,
+    servers: Servers,
     /// Connect again as soon as the disconnect asked for is done.
     reconnect: bool,
     zone: TimeZone,
@@ -84,6 +86,7 @@ impl App {
             },
             home: Home::new(),
             split: Split::default(),
+            servers: Servers::default(),
             reconnect: false,
             zone: TimeZone::system(),
             shot: std::env::var("CHARON_SHOT").ok(),
@@ -148,6 +151,23 @@ impl App {
             }
             return;
         }
+        if self.shell.page == Page::Servers && s.link == Link::Ready {
+            let frame = servers::Frame {
+                c: self.colors,
+                lang: self.lang,
+                snapshot: s,
+                edge: glass::edge(self.ambient.time),
+            };
+            match self.servers.show(ui, &frame) {
+                Some(servers::Act::Save(config)) => self.save(s, config),
+                Some(servers::Act::Choose(id)) => self.choose(s, id),
+                Some(servers::Act::Disconnect) => {
+                    self.client.send(Cmd::Disconnect(Empty {}));
+                }
+                None => {}
+            }
+            return;
+        }
         if self.shell.page == Page::Split && s.link == Link::Ready {
             let frame = split::Frame {
                 c: self.colors,
@@ -199,6 +219,18 @@ impl App {
     fn save(&mut self, s: &Snapshot, mut config: Config) {
         config.version = config.version.max(s.status.config_version) + 1;
         self.client.send(Cmd::SetConfig(config));
+    }
+
+    /// "Use": a running tunnel is moved by the service; at rest the choice is
+    /// only saved.
+    fn choose(&mut self, s: &Snapshot, server_id: String) {
+        if s.status.phase() == Phase::Idle {
+            let mut config = s.config.clone();
+            config.chosen_server_id = server_id;
+            self.save(s, config);
+        } else {
+            self.client.send(Cmd::MoveTo(ServerRef { server_id }));
+        }
     }
 
     /// What a button asks: a command for the service, or another page.

@@ -25,6 +25,7 @@ pub fn icon_button(
     let ink_at = Rect::from_center_size(r.center(), vec2(20.0, 20.0));
     if !on {
         pixel::icon(p, ink_at, icon, c.text2.gamma_multiply(0.35));
+        off_button(ui, r, id, label);
         return false;
     }
     let response = area(ui, r, id, label);
@@ -36,6 +37,18 @@ pub fn icon_button(
     };
     pixel::icon(p, ink_at, icon, ink);
     response.on_hover_text(label).clicked()
+}
+
+/// A button that cannot be used still says its name.
+pub(crate) fn off_button(
+    ui: &Ui,
+    r: Rect,
+    id: impl std::hash::Hash + std::fmt::Debug + Copy,
+    label: &str,
+) -> egui::Response {
+    let response = ui.interact(r, ui.scope_id().with(id), Sense::hover());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, false, label));
+    response
 }
 
 /// The main button: a light pill with its words and an accent disc.
@@ -99,6 +112,8 @@ pub struct Field<'a> {
     pub prompt: bool,
     pub monospace: bool,
     pub warn: bool,
+    /// Words before the text, inside the field.
+    pub prefix: &'a str,
     pub suffix: &'a str,
 }
 
@@ -110,6 +125,7 @@ impl Default for Field<'_> {
             prompt: true,
             monospace: false,
             warn: false,
+            prefix: "",
             suffix: "",
         }
     }
@@ -138,6 +154,12 @@ pub fn field(ui: &mut Ui, c: &Colors, r: Rect, value: &mut String, f: Field) -> 
             0.0,
         );
         left += 16.0;
+    }
+    if !f.prefix.is_empty() {
+        let at = pos2(left, r.center().y);
+        let align = Align2::LEFT_CENTER;
+        let shown = text(&p, at, align, f.prefix, mono(10.0), c.text3, 0.0);
+        left = shown.right() + 8.0;
     }
     let mut right = r.right() - 12.0;
     if !f.suffix.is_empty() {
@@ -210,6 +232,8 @@ pub struct Action<'a> {
     pub icon: Option<&'a str>,
     pub primary: bool,
     pub on: bool,
+    /// Takes the keyboard when the dialog opens.
+    pub focus: bool,
 }
 
 pub struct Dialog<'a> {
@@ -341,6 +365,9 @@ fn action(ui: &mut Ui, c: &Colors, i: usize, a: &Action) -> bool {
     };
     let (r, _) = ui.allocate_exact_size(vec2(width, 40.0), Sense::hover());
     let response = area(ui, r, ("action", i), a.label);
+    if a.focus {
+        response.request_focus();
+    }
     match (a.primary, a.icon) {
         (true, Some(icon)) => cta(&p, c, r, a.label, icon, a.on),
         (true, None) => {

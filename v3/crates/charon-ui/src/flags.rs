@@ -28,6 +28,11 @@ const FLAGS: &[Flag] = &[
     ("AU", &[('b', 0x012169), ('w', 0xFFFFFF), ('r', 0xE4002B)], ["wbwrbwbbbwbb", "wwwrwwbbwwwb", "rrrrrrbbbwbb", "wbwrbwbbbbbw", "bbbbbbbwbbbb", "bbwbbbbbbwbb", "bwwwbbbbwwwb", "bbwbbbbbbwbb"]),
 ];
 
+/// Every code with a flag, in the order of the board.
+pub fn codes() -> impl Iterator<Item = &'static str> {
+    FLAGS.iter().map(|f| f.0)
+}
+
 /// Whether the board has a flag for `code`.
 pub fn has(code: &str) -> bool {
     FLAGS.iter().any(|f| f.0.eq_ignore_ascii_case(code))

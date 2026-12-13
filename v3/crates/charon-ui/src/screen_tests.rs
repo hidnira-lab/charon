@@ -1,0 +1,260 @@
+//! Real clicks on the Servers and Split screens: a control is found by its
+//! accessible name, and what the screen asks for is checked.
+
+use crate::client::{Link, Snapshot};
+use crate::config_edit;
+use crate::servers::{self, Servers};
+use crate::split::{self, Split};
+use crate::theme::DARK;
+use crate::tr::Lang;
+use crate::{fonts, shell};
+use charon_core::proto::{Config, Phase, Server};
+use eframe::egui::{self, Color32, Event, Key, Modifiers, PointerButton, Pos2, accesskit, pos2};
+
+struct Window<S, A> {
+    ctx: egui::Context,
+    screen: S,
+    show: fn(&mut S, &mut egui::Ui, &Snapshot) -> Option<A>,
+    snapshot: Snapshot,
+    nodes: Vec<(String, accesskit::Rect)>,
+}
+
+impl<S, A> Window<S, A> {
+    fn new(
+        screen: S,
+        show: fn(&mut S, &mut egui::Ui, &Snapshot) -> Option<A>,
+        config: Config,
+    ) -> Self {
+        let ctx = egui::Context::default();
+        fonts::install(&ctx);
+        ctx.enable_accesskit();
+        let snapshot = Snapshot {
+            link: Link::Ready,
+            config,
+            ..Default::default()
+        };
+        let mut window = Self {
+            ctx,
+            screen,
+            show,
+            snapshot,
+            nodes: Vec::new(),
+        };
+        window.settle();
+        window
+    }
+
+    fn frame(&mut self, events: Vec<Event>) -> Option<A> {
+        let input = egui::RawInput {
+            screen_rect: Some(shell::rect(0.0, 0.0, 1024.0, 768.0)),
+            events,
+            ..Default::default()
+        };
+        let mut act = None;
+        let mut output = self.ctx.run_ui(input, |ui| {
+            act = act
+                .take()
+                .or((self.show)(&mut self.screen, ui, &self.snapshot));
+        });
+        if let Some(tree) = output.platform_output.accesskit_update.take() {
+            self.nodes = tree
+                .nodes
+                .iter()
+                .filter_map(|(_, n)| Some((n.label()?.to_owned(), n.bounds()?)))
+                .collect();
+        }
+        // Nothing paints here, so the font textures are thrown away.
+        output.textures_delta.clear();
+        act
+    }
+
+    /// A dialog takes a few frames to find its size.
+    fn settle(&mut self) {
+        for _ in 0..4 {
+            self.frame(Vec::new());
+        }
+    }
+
+    /// The middle of the lowest control with this name: a dialog's buttons sit
+    /// under the ones that opened it.
+    fn find(&self, label: &str) -> Option<Pos2> {
+        self.nodes
+            .iter()
+            .filter(|(name, _)| name == label)
+            .max_by(|a, b| a.1.y1.total_cmp(&b.1.y1))
+            .map(|(_, r)| pos2((r.x0 + r.x1) as f32 / 2.0, (r.y0 + r.y1) as f32 / 2.0))
+    }
+
+    fn click(&mut self, label: &str) -> Option<A> {
+        let at = self.find(label).unwrap_or_else(|| panic!("no {label:?}"));
+        let button = |pressed| Event::PointerButton {
+            pos: at,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        let mut act = None;
+        for events in [
+            vec![Event::PointerMoved(at)],
+            vec![button(true)],
+            vec![button(false)],
+        ] {
+            act = act.or(self.frame(events));
+        }
+        self.settle();
+        act
+    }
+
+    fn type_in(&mut self, text: &str) {
+        self.frame(vec![Event::Paste(text.into())]);
+        self.settle();
+    }
+
+    fn key(&mut self, key: Key) -> Option<A> {
+        let act = self.frame(vec![Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        }]);
+        self.settle();
+        act
+    }
+}
+
+fn config() -> Config {
+    let server = |id: &str, address: &str| Server {
+        id: id.into(),
+        display_name: id.into(),
+        address: address.into(),
+        port: 443,
+        ..Default::default()
+    };
+    Config {
+        servers: vec![
+            server("SRV-01", "203.0.113.1"),
+            server("SRV-02", "203.0.113.2"),
+        ],
+        chosen_server_id: "SRV-01".into(),
+        ..Default::default()
+    }
+}
+
+fn servers_window() -> Window<Servers, servers::Act> {
+    let show = |s: &mut Servers, ui: &mut egui::Ui, snapshot: &Snapshot| {
+        let frame = servers::Frame {
+            c: &DARK,
+            lang: Lang::En,
+            snapshot,
+            edge: Color32::GRAY,
+        };
+        s.show(ui, &frame)
+    };
+    Window::new(Servers::default(), show, config())
+}
+
+fn split_window() -> Window<Split, split::Act> {
+    let show = |s: &mut Split, ui: &mut egui::Ui, snapshot: &Snapshot| {
+        let frame = split::Frame {
+            c: &DARK,
+            lang: Lang::En,
+            snapshot,
+            edge: Color32::GRAY,
+        };
+        s.show(ui, &frame)
+    };
+    Window::new(Split::default(), show, config())
+}
+
+fn ids(c: &Config) -> Vec<&str> {
+    c.servers.iter().map(|s| s.id.as_str()).collect()
+}
+
+#[test]
+fn use_picks_the_server() {
+    let mut w = servers_window();
+    let Some(servers::Act::Choose(id)) = w.click("Use") else {
+        panic!("no choice");
+    };
+    assert_eq!(id, "SRV-02");
+}
+
+#[test]
+fn delete_asks_first() {
+    let mut w = servers_window();
+    assert!(w.click("Delete SRV-02").is_none());
+    assert!(w.click("Cancel").is_none());
+    assert!(w.find("Cancel").is_none());
+
+    w.click("Delete SRV-02");
+    // Enter on the default focus cancels.
+    assert!(w.key(Key::Enter).is_none());
+    assert!(w.find("Cancel").is_none());
+
+    w.click("Delete SRV-02");
+    let Some(servers::Act::Save(next)) = w.click("Delete SRV-02") else {
+        panic!("nothing saved");
+    };
+    assert_eq!(ids(&next), ["SRV-01"]);
+}
+
+#[test]
+fn the_server_in_use_cannot_be_removed_or_switched_while_up() {
+    let mut w = servers_window();
+    w.snapshot.status.set_phase(Phase::Up);
+    w.snapshot.status.active_server_id = "SRV-01".into();
+    w.settle();
+    assert!(w.click("Use").is_none());
+    w.click("Delete SRV-02");
+    assert!(w.find("Cancel").is_none());
+}
+
+#[test]
+fn a_pasted_link_adds_a_server() {
+    let mut w = servers_window();
+    w.click("Import vless:// link");
+    assert!(w.click("Save server").is_none());
+    let link = format!(
+        "vless://00000000-0000-4000-8000-000000000001@203.0.113.9:443\
+         ?security=reality&pbk={}&sni=example.com&sid=ab12\
+         &flow=xtls-rprx-vision&type=tcp#Third",
+        "A".repeat(43)
+    );
+    // The link field took the keyboard when the dialog opened.
+    w.click("Cancel");
+    w.click("Import vless:// link");
+    w.type_in(&link);
+    let Some(servers::Act::Save(next)) = w.click("Save server") else {
+        panic!("nothing saved");
+    };
+    assert_eq!(ids(&next), ["SRV-01", "SRV-02", "SRV-03"]);
+    assert_eq!(next.servers[2].display_name, "Third");
+}
+
+#[test]
+fn an_edit_changes_the_name_only() {
+    let mut w = servers_window();
+    w.click("Edit SRV-02");
+    w.type_in(" spare");
+    let Some(servers::Act::Save(next)) = w.click("Save changes") else {
+        panic!("nothing saved");
+    };
+    assert_eq!(next.servers[1].address, "203.0.113.2");
+    assert!(next.servers[1].display_name.contains("spare"));
+}
+
+#[test]
+fn a_typed_rule_is_saved_with_enter() {
+    let mut w = split_window();
+    let field = Lang::En.split_domain_label();
+    w.click(field);
+    w.type_in("*.example.net");
+    let Some(split::Act::Save(next)) = w.key(Key::Enter) else {
+        panic!("nothing saved");
+    };
+    let rules = config_edit::rules(&next);
+    assert_eq!(rules.len(), 1);
+    assert_eq!(rules[0].value, "example.net");
+    assert!(rules[0].include_subdomains);
+}

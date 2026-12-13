@@ -28,7 +28,11 @@ pub mod pixel;
 pub mod prefs;
 mod r2;
 pub mod scene;
+#[cfg(test)]
+mod screen_tests;
+pub mod server_dialogs;
 pub mod server_form;
+pub mod servers;
 pub mod shell;
 pub mod split;
 pub mod split_view;
