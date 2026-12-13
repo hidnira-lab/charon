@@ -14,11 +14,18 @@ use android_activity::AndroidApp;
 #[cfg(windows)]
 mod app;
 pub mod client;
+pub mod dial;
+pub mod flags;
 mod fonts;
 mod glass;
+pub mod home;
 mod home_mock;
+pub mod home_view;
+pub mod paint;
 pub mod pixel;
+pub mod prefs;
 mod r2;
+pub mod scene;
 pub mod shell;
 pub mod theme;
 pub mod tr;

@@ -157,7 +157,7 @@ fn pill(p: &Painter, r: Rect, radius: f32, top: Color32, bottom: Color32, edge: 
 }
 
 /// A clickable area with its accessible name.
-fn area(
+pub(crate) fn area(
     ui: &Ui,
     r: Rect,
     id: impl std::hash::Hash + std::fmt::Debug + Copy,

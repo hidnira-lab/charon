@@ -6,12 +6,12 @@
 
 use charon_core::ipc;
 use charon_core::proto::{
-    Command, Config, ConfigResult, Empty, Envelope, Error, Hello, Notice, Quota, Status,
+    Command, Config, ConfigResult, Empty, Envelope, Error, Hello, Notice, Phase, Quota, Status,
     Subscription, Throughput, Topic, UpdateKind, UpdateState, command::Kind as Cmd,
     envelope::Payload, event, response,
 };
 use charon_service::pipe::Conn;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::io::{self, Read, Write};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -20,6 +20,7 @@ use std::time::{Duration, Instant};
 
 const PROTOCOL: u32 = 1;
 const RETRY: Duration = Duration::from_secs(1);
+const HISTORY: usize = 300;
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
 pub enum Link {
@@ -44,6 +45,8 @@ pub struct Snapshot {
     pub status_at: Option<Instant>,
     pub config: Config,
     pub throughput: Option<Throughput>,
+    /// Down and up in Mbps, one a second, the last five minutes of this session.
+    pub history: VecDeque<(f32, f32)>,
     pub quotas: BTreeMap<String, Quota>,
     pub core_update: Option<UpdateState>,
     pub app_update: Option<UpdateState>,
@@ -204,6 +207,11 @@ fn session(shared: &Shared, conn: &Arc<dyn Conn>, wake: &impl Fn()) -> io::Resul
         match env.payload {
             Some(Payload::Event(e)) => match e.kind {
                 Some(event::Kind::StatusChanged(s)) => {
+                    // A session's graph ends with the session.
+                    if s.phase() == Phase::Idle {
+                        snap.history.clear();
+                        snap.throughput = None;
+                    }
                     // Another client, or the service itself, changed the config.
                     if s.config_version != version {
                         version = s.config_version;
@@ -213,7 +221,14 @@ fn session(shared: &Shared, conn: &Arc<dyn Conn>, wake: &impl Fn()) -> io::Resul
                     snap.status_at = Some(Instant::now());
                 }
                 Some(event::Kind::Notice(n)) => snap.notices.push(n),
-                Some(event::Kind::Throughput(t)) => snap.throughput = Some(t),
+                Some(event::Kind::Throughput(t)) => {
+                    if snap.history.len() == HISTORY {
+                        snap.history.pop_front();
+                    }
+                    let mbps = |bps: u64| bps as f32 / 1e6;
+                    snap.history.push_back((mbps(t.down_bps), mbps(t.up_bps)));
+                    snap.throughput = Some(t);
+                }
                 Some(event::Kind::QuotaChanged(q)) => {
                     snap.quotas.insert(q.server_id.clone(), q);
                 }

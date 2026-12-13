@@ -18,6 +18,8 @@ fontique = "0.13"
 log = "0.4"
 # Local time: the ambient light follows the time of day.
 jiff = "1.1.0"
+# ui.json, the window's own settings (also read by build.rs).
+serde_json = "1.0.157"
 
 [target.'cfg(target_os = "android")'.dependencies]
 android_logger = "0.15"

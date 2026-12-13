@@ -34,6 +34,18 @@ impl Time {
     }
 }
 
+/// The edge of every glass card: the deep water at night, the sky otherwise.
+pub fn edge(time: Time) -> Color32 {
+    let (rgb, alpha) = match time {
+        Time::Night => (0x3E5068u32, 102),
+        Time::Morning => (0xA9CBEA, 51),
+        Time::Day => (0x60A1D9, 51),
+        Time::Dusk => (0x7D82AC, 51),
+    };
+    let [_, r, g, b] = rgb.to_be_bytes();
+    Color32::from_rgba_unmultiplied(r, g, b, alpha)
+}
+
 /// One `radial-gradient(ellipse rx ry at cx cy, color a, transparent 72%)`.
 struct Layer {
     rx: f32,

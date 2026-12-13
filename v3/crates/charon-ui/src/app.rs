@@ -1,20 +1,22 @@
 //! The desktop window: the service client, the chrome and the current page.
-//! The pages themselves come next (F3 stages 3 to 5); for now each shows its
-//! name, and Home a temporary button to drive the service.
+//! Home is done; the other pages show their name until F3 stages 4 and 5.
 //!
 //! Until Settings exists: `CHARON_LANG=en|id|zh`, `CHARON_THEME=light`,
 //! `CHARON_PIPE=<name>` (the fake core's is `\\.\pipe\charon-fake`), and for
 //! screenshots `CHARON_SHOT=<file>`, `CHARON_PAGE=servers|..`, `CHARON_SIDEBAR=1`.
 
 use crate::client::{Client, Link, Snapshot};
+use crate::home::{Frame, Home};
+use crate::home_view::{Do, HomeView, clock};
 use crate::shell::{Action, Model, Page, Shell, rect, text};
 use crate::theme::{Colors, DARK, LIGHT};
 use crate::tr::Lang;
 use crate::ui_state::UiState;
 use crate::{fonts, glass, shot_after_frames};
-use charon_core::proto::{Empty, command::Kind as Cmd};
+use charon_core::proto::{Empty, ServerRef, command::Kind as Cmd};
 use charon_service::pipe::{Conn, win};
 use eframe::egui::{self, Align2, FontId, Stroke, StrokeKind, pos2};
+use jiff::tz::TimeZone;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -27,6 +29,8 @@ pub struct App {
     colors: &'static Colors,
     ambient: glass::Ambient,
     shell: Shell,
+    home: Home,
+    zone: TimeZone,
     shot: Option<String>,
 }
 
@@ -74,13 +78,15 @@ impl App {
                 page,
                 open: env("CHARON_SIDEBAR") == "1",
             },
+            home: Home::new(),
+            zone: TimeZone::system(),
             shot: std::env::var("CHARON_SHOT").ok(),
         }
     }
 
     /// Breathing light behind everything. Nothing moves while the window is
-    /// not looked at.
-    fn background(&mut self, ui: &mut egui::Ui) {
+    /// not looked at. Returns the animation tick.
+    fn background(&mut self, ui: &mut egui::Ui) -> f64 {
         let ctx = ui.ctx().clone();
         let time = now_time();
         if time != self.ambient.time {
@@ -107,9 +113,35 @@ impl App {
             false,
             glass::breath(Some(tick / FPS)),
         );
+        tick
     }
 
-    fn page(&mut self, ui: &mut egui::Ui, s: &Snapshot, state: UiState) {
+    fn view<'a>(&self, s: &'a Snapshot, state: UiState) -> HomeView<'a> {
+        // The service's clock: the last time it gave, plus the time since.
+        let since = s.status_at.map_or(0, |t| t.elapsed().as_millis() as i64);
+        HomeView {
+            lang: self.lang,
+            snapshot: s,
+            state,
+            now_ms: s.status.service_now_ms + since,
+            zone: self.zone.clone(),
+        }
+    }
+
+    fn page(&mut self, ui: &mut egui::Ui, s: &Snapshot, state: UiState, tick: f64) {
+        if self.shell.page == Page::Home && s.link == Link::Ready {
+            let frame = Frame {
+                c: self.colors,
+                view: self.view(s, state),
+                time: self.ambient.time,
+                edge: glass::edge(self.ambient.time),
+                ms: (tick * 1000.0 / FPS) as u64,
+            };
+            if let Some(act) = self.home.show(ui, &frame) {
+                self.perform(s, act);
+            }
+            return;
+        }
         let p = ui.painter().clone();
         text(
             &p,
@@ -120,57 +152,60 @@ impl App {
             self.colors.text,
             -0.4,
         );
-        // Temporary, until the Home, Service and Splash screens exist.
-        if self.shell.page != Page::Home {
-            return;
-        }
+        // Temporary, until the Service and Splash screens exist.
         let line = match s.link {
-            Link::Ready => format!("{state:?} · service {}", s.service_version),
+            Link::Ready => return,
             Link::Connecting => "waiting for the service".into(),
             Link::NeedsUpdate { service_protocol } => {
                 format!("the service speaks protocol {service_protocol}")
             }
         };
+        let at = pos2(96.0, 100.0);
+        let font = FontId::monospace(11.0);
         text(
             &p,
-            pos2(96.0, 100.0),
+            at,
             Align2::LEFT_TOP,
             &line,
-            FontId::monospace(11.0),
+            font,
             self.colors.text2,
             0.0,
         );
-        let idle = matches!(
-            state,
-            UiState::Disconnected | UiState::CouldNotReach | UiState::TunnelLost
-        );
-        let (label, cmd) = if idle {
-            (self.lang.action_connect(), Cmd::Connect(Empty {}))
-        } else {
-            (self.lang.action_disconnect(), Cmd::Disconnect(Empty {}))
+    }
+
+    /// What a button asks: a command for the service, or another page.
+    fn perform(&mut self, s: &Snapshot, act: Do) {
+        let server = |server_id| ServerRef { server_id };
+        let cmd = match act {
+            Do::Connect => Cmd::Connect(Empty {}),
+            Do::Disconnect => Cmd::Disconnect(Empty {}),
+            Do::Cancel => Cmd::Cancel(Empty {}),
+            Do::RetryNow => Cmd::RetryNow(Empty {}),
+            Do::Release => Cmd::Release(Empty {}),
+            Do::SwitchNow => Cmd::SwitchNow(Empty {}),
+            Do::MoveTo(id) => Cmd::MoveTo(server(id)),
+            Do::TryServer(id) => Cmd::TryServer(server(id)),
+            Do::TurnOnAutoReconnect => {
+                let mut config = s.config.clone();
+                config.settings.get_or_insert_default().auto_reconnect = true;
+                config.version = config.version.max(s.status.config_version) + 1;
+                Cmd::SetConfig(config)
+            }
+            Do::OpenServers => return self.shell.page = Page::Servers,
+            Do::OpenTelemetry => return self.shell.page = Page::Telemetry,
+            Do::OpenSettings => return self.shell.page = Page::Settings,
         };
-        let button = rect(96.0, 126.0, 160.0, 36.0);
-        if s.link == Link::Ready && ui.put(button, egui::Button::new(label)).clicked() {
-            self.client.send(cmd);
-        }
+        self.client.send(cmd);
     }
 
     fn model(&self, s: &Snapshot) -> Model {
         let state = UiState::project(&s.status, !s.config.servers.is_empty());
-        let active = if s.status.active_server_id.is_empty() {
-            &s.config.chosen_server_id
-        } else {
-            &s.status.active_server_id
-        };
+        let view = self.view(s, state);
         let settings = s.config.settings.clone().unwrap_or_default();
         Model {
             state,
-            code: if active.is_empty() {
-                "—".into()
-            } else {
-                active.clone()
-            },
-            meta: meta(self.lang, s, state),
+            code: view.active().map_or_else(|| "—".into(), |s| s.id.clone()),
+            meta: meta(&view),
             servers: s.config.servers.len(),
             armed: u8::from(settings.kill_switch) + u8::from(settings.auto_reconnect),
         }
@@ -178,15 +213,12 @@ impl App {
 }
 
 /// The note after the server code (board: sideMeta).
-fn meta(lang: Lang, s: &Snapshot, state: UiState) -> String {
+fn meta(view: &HomeView) -> String {
     use UiState::*;
-    let st = &s.status;
-    match state {
-        Connected | CheckingNetwork | OnBackup | Verifying => {
-            // Counted from the service's own timestamps, plus the time since.
-            let since = s.status_at.map_or(0, |t| t.elapsed().as_millis() as i64);
-            clock((st.service_now_ms - st.phase_since_ms + since) / 1000)
-        }
+    let lang = view.lang;
+    let st = &view.snapshot.status;
+    match view.state {
+        Connected | CheckingNetwork | OnBackup | Verifying => clock(view.elapsed().unwrap_or(0)),
         Disconnected | Disconnecting => lang.rail_meta_ready().into(),
         Blocked => lang.rail_meta_held().into(),
         NoServer => lang.rail_meta_none().into(),
@@ -202,16 +234,6 @@ fn meta(lang: Lang, s: &Snapshot, state: UiState) -> String {
         TunnelLost => lang.rail_meta_lost().into(),
         CouldNotReach => lang.rail_meta_failed().into(),
         WakingUp => lang.rail_meta_waking().into(),
-    }
-}
-
-fn clock(seconds: i64) -> String {
-    let s = seconds.max(0);
-    let tail = format!("{:02}:{:02}", s / 60 % 60, s % 60);
-    if s >= 3600 {
-        format!("{:02}:{tail}", s / 3600)
-    } else {
-        tail
     }
 }
 
@@ -245,9 +267,16 @@ impl eframe::App for App {
         let snapshot = self.client.snapshot();
         let model = self.model(&snapshot);
 
-        self.background(ui);
-        self.page(ui, &snapshot, model.state);
-        match self.shell.ui(ui, self.colors, self.lang, &model) {
+        let tick = self.background(ui);
+        self.page(ui, &snapshot, model.state, tick);
+        let action = self.shell.ui(ui, self.colors, self.lang, &model);
+        // A question covers the chrome too.
+        if self.shell.page == Page::Home
+            && let Some(act) = self.home.overlay(ui, self.colors, self.lang)
+        {
+            self.perform(&snapshot, act);
+        }
+        match action {
             Some(Action::Drag) => ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag),
             Some(Action::Hide) => ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true)),
             Some(Action::Quit) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
@@ -265,17 +294,5 @@ impl eframe::App for App {
         {
             shot_after_frames(&ctx, path.clone());
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn clock_shows_hours_only_when_there_are_some() {
-        assert_eq!(clock(-3), "00:00");
-        assert_eq!(clock(65), "01:05");
-        assert_eq!(clock(3 * 3600 + 7), "03:00:07");
     }
 }
