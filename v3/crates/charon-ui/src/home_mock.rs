@@ -31,7 +31,7 @@ impl Home {
         let scene_img = ColorImage::filled(SCENE, Color32::BLACK);
         let blank = ColorImage::filled([CARD[2] / 5, CARD[3] / 5], Color32::BLACK);
         Self {
-            amb: glass::Ambient::new(ctx, glass::Time::Night),
+            amb: glass::Ambient::new(ctx, glass::Time::Night, false),
             scene: ctx.load_texture("scene", scene_img.clone(), TextureOptions::NEAREST),
             card: ctx.load_texture("card", blank, TextureOptions::LINEAR),
             scene_img,

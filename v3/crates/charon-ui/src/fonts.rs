@@ -113,7 +113,7 @@ mod tests {
     /// Every character of the three app languages has a glyph in every family.
     #[test]
     fn no_missing_glyph_in_any_language() {
-        let l10n = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../v2/app/lib/l10n");
+        let l10n = concat!(env!("CARGO_MANIFEST_DIR"), "/../../l10n");
         let mut chars = std::collections::BTreeSet::new();
         for file in ["app_en.arb", "app_id.arb", "app_zh.arb"] {
             let text = std::fs::read_to_string(format!("{l10n}/{file}")).unwrap();

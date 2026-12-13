@@ -16,7 +16,7 @@ use std::io::{self, Read, Write};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const PROTOCOL: u32 = 1;
 const RETRY: Duration = Duration::from_secs(1);
@@ -40,6 +40,8 @@ pub struct Snapshot {
     pub service_version: String,
     pub xray_version: String,
     pub status: Status,
+    /// When `status` arrived: its times are the service's clock at that moment.
+    pub status_at: Option<Instant>,
     pub config: Config,
     pub throughput: Option<Throughput>,
     pub quotas: BTreeMap<String, Quota>,
@@ -192,6 +194,7 @@ fn session(shared: &Shared, conn: &Arc<dyn Conn>, wake: &impl Fn()) -> io::Resul
         snap.service_version = ack.service_version;
         snap.xray_version = ack.xray_version;
         snap.status = ack.status.unwrap_or_default();
+        snap.status_at = Some(Instant::now());
     }
     wake();
 
@@ -207,6 +210,7 @@ fn session(shared: &Shared, conn: &Arc<dyn Conn>, wake: &impl Fn()) -> io::Resul
                         let _ = tx.send(Cmd::GetConfig(Empty {}));
                     }
                     snap.status = s;
+                    snap.status_at = Some(Instant::now());
                 }
                 Some(event::Kind::Notice(n)) => snap.notices.push(n),
                 Some(event::Kind::Throughput(t)) => snap.throughput = Some(t),

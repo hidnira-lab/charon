@@ -16,12 +16,18 @@ eframe = { version = "0.38", features = ["android-game-activity", "glow"] }
 # Already in the tree through eframe; used to pick the system Han faces.
 fontique = "0.13"
 log = "0.4"
+# Local time: the ambient light follows the time of day.
+jiff = "1.1.0"
 
 [target.'cfg(target_os = "android")'.dependencies]
 android_logger = "0.15"
 android-activity = { version = "0.6", features = ["game-activity"] }
 jni = "0.22"
 libc = "0.2"
+
+[build-dependencies]
+# The ARB files, read at build time.
+serde_json = "1.0.157"
 
 [[bin]]
 name = "charon"
@@ -31,7 +37,7 @@ path = "src/main.rs"
 tray-icon = "0.28"
 tauri-winrt-notification = "0.8"
 raw-window-handle = "0.6"
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Dwm", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging"] }
 
 [target.'cfg(windows)'.dev-dependencies]
 charon-fake = { path = "../charon-fake" }

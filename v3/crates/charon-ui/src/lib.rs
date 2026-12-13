@@ -11,13 +11,20 @@ use std::collections::VecDeque;
 #[cfg(target_os = "android")]
 use android_activity::AndroidApp;
 
+#[cfg(windows)]
+mod app;
 pub mod client;
 mod fonts;
 mod glass;
 mod home_mock;
+pub mod pixel;
 mod r2;
+pub mod shell;
+pub mod theme;
+pub mod tr;
 #[cfg(windows)]
 mod tray;
+pub mod ui_state;
 #[cfg(target_os = "android")]
 mod vpn;
 
@@ -73,7 +80,7 @@ impl Probe {
                 glass::Time::Day
             };
             GlassView {
-                amb: glass::Ambient::new(&cc.egui_ctx, time),
+                amb: glass::Ambient::new(&cc.egui_ctx, time, false),
                 blur: std::env::var("CHARON_R3_BLUR").as_deref() != Ok("off"),
                 breathe: false,
                 shot: std::env::var("CHARON_R3_SHOT").ok(),
@@ -203,7 +210,7 @@ impl eframe::App for Probe {
             }
             if ui.button("R3 glass").clicked() {
                 self.glass = Some(GlassView {
-                    amb: glass::Ambient::new(ui.ctx(), glass::Time::Night),
+                    amb: glass::Ambient::new(ui.ctx(), glass::Time::Night, false),
                     blur: true,
                     breathe: true,
                     shot: None,
@@ -336,10 +343,10 @@ impl Probe {
                     ui.checkbox(&mut g.breathe, "breathe");
                     if ui.button(format!("{:?}", g.amb.time)).clicked() {
                         let next = match g.amb.time {
-                            glass::Time::Day => glass::Time::Night,
                             glass::Time::Night => glass::Time::Day,
+                            _ => glass::Time::Night,
                         };
-                        g.amb = glass::Ambient::new(&ctx, next);
+                        g.amb = glass::Ambient::new(&ctx, next, false);
                     }
                     back = ui.button("back").clicked();
                 });
@@ -623,6 +630,21 @@ impl Ime {
 
 #[cfg(not(target_os = "android"))]
 pub fn run_desktop() -> eframe::Result {
+    // The F0 probes stay reachable through their switches.
+    #[cfg(windows)]
+    if ![
+        "CHARON_PROBE",
+        "CHARON_HOME",
+        "CHARON_R2",
+        "CHARON_R3",
+        "CHARON_R3_CELLS",
+        "CHARON_TRAY",
+    ]
+    .iter()
+    .any(|name| std::env::var_os(name).is_some())
+    {
+        return run_app();
+    }
     START.get_or_init(std::time::Instant::now);
     mark("main");
     let opts = eframe::NativeOptions {
@@ -651,6 +673,25 @@ pub fn run_desktop() -> eframe::Result {
                 },
             )))
         }),
+    )
+}
+
+/// The app: a fixed window that draws its own title bar (board HomeDesktop).
+#[cfg(windows)]
+fn run_app() -> eframe::Result {
+    let opts = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_inner_size([1024.0, 768.0])
+            .with_resizable(false)
+            .with_decorations(false),
+        // Glow: a third of wgpu's memory and quicker to appear (plan, R4).
+        renderer: eframe::Renderer::Glow,
+        ..Default::default()
+    };
+    eframe::run_native(
+        "Charon",
+        opts,
+        Box::new(|cc| Ok(Box::new(app::App::new(cc)))),
     )
 }
 

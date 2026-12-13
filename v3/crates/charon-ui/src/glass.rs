@@ -16,8 +16,22 @@ const SCALE: f32 = 0.25;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Time {
+    Morning,
     Day,
+    Dusk,
     Night,
+}
+
+impl Time {
+    /// The board's clock: morning from 5, day from 10, dusk from 15, night from 18.
+    pub fn of_hour(hour: i8) -> Self {
+        match hour {
+            5..10 => Self::Morning,
+            10..15 => Self::Day,
+            15..18 => Self::Dusk,
+            _ => Self::Night,
+        }
+    }
 }
 
 /// One `radial-gradient(ellipse rx ry at cx cy, color a, transparent 72%)`.
@@ -38,9 +52,15 @@ fn hex(h: u32) -> [f32; 3] {
     ]
 }
 
-/// The board's ambient for a time of day (HomeDesktop: AMB, G, ambient). First layer is on top.
-fn layers(time: Time) -> (Vec<Layer>, Color32) {
-    // (colour, alpha) for a, b, c, d, and the edge colour.
+/// The board's ambient for a time of day (HomeDesktop: AMB, G, ambient), with
+/// the weaker strengths of the Light board. First layer is on top.
+fn layers(time: Time, light: bool) -> (Vec<Layer>, Color32) {
+    // (colour, alpha) for a, b, c, d: the sky, sun, far water and near water.
+    let day = |sky: u32, sky_a, sun, water, far| {
+        let edge =
+            Color32::from_rgba_unmultiplied((sky >> 16) as u8, (sky >> 8) as u8, sky as u8, 51);
+        ((sky, sky_a), (sun, 0.26), (water, 0.38), (far, 0.16), edge)
+    };
     let (a, b, c, d, edge) = match time {
         Time::Night => (
             (0x2C3D53, 0.85),
@@ -49,13 +69,14 @@ fn layers(time: Time) -> (Vec<Layer>, Color32) {
             (0x2C3D53, 0.50),
             Color32::from_rgba_unmultiplied(0x3E, 0x50, 0x68, 102),
         ),
-        Time::Day => (
-            (0x60A1D9, 0.46),
-            (0xA3CBEC, 0.26),
-            (0x4E87B8, 0.38),
-            (0x6FA6D6, 0.16),
-            Color32::from_rgba_unmultiplied(0x60, 0xA1, 0xD9, 51),
-        ),
+        Time::Morning => day(0xA9CBEA, 0.40, 0xF8E2CC, 0x8FB2D3, 0xB9D0E6),
+        Time::Day => day(0x60A1D9, 0.46, 0xA3CBEC, 0x4E87B8, 0x6FA6D6),
+        Time::Dusk => day(0x7D82AC, 0.40, 0xF4C49C, 0x7E6F93, 0xB88A9A),
+    };
+    let [main, top, side] = if light {
+        [0.16, 0.12, 0.12]
+    } else {
+        [0.3, 0.22, 0.24]
     };
     let l = |rx, ry, cx, cy, (h, al): (u32, f32), k: f32| Layer {
         rx,
@@ -67,12 +88,12 @@ fn layers(time: Time) -> (Vec<Layer>, Color32) {
     };
     (
         vec![
-            l(880.0, 640.0, 372.0, 226.0, a, 0.3),
-            l(520.0, 380.0, 542.0, 116.0, b, 0.3),
-            l(820.0, 460.0, 352.0, 516.0, c, 0.3),
-            l(820.0, 560.0, 852.0, 676.0, d, 0.3),
-            l(820.0, 200.0, 320.0, 0.0, a, 0.22),
-            l(150.0, 640.0, 0.0, 320.0, c, 0.24),
+            l(880.0, 640.0, 372.0, 226.0, a, main),
+            l(520.0, 380.0, 542.0, 116.0, b, main),
+            l(820.0, 460.0, 352.0, 516.0, c, main),
+            l(820.0, 560.0, 852.0, 676.0, d, main),
+            l(820.0, 200.0, 320.0, 0.0, a, top),
+            l(150.0, 640.0, 0.0, 320.0, c, side),
         ],
         edge,
     )
@@ -158,6 +179,7 @@ fn image(px: &Px, w: usize, h: usize) -> ColorImage {
 
 pub struct Ambient {
     pub time: Time,
+    pub light: bool,
     amb: TextureHandle,
     glass: TextureHandle,
     edge: Color32,
@@ -165,16 +187,17 @@ pub struct Ambient {
 }
 
 impl Ambient {
-    pub fn new(ctx: &egui::Context, time: Time) -> Self {
+    pub fn new(ctx: &egui::Context, time: Time, light: bool) -> Self {
         let t0 = std::time::Instant::now();
         let (w, h) = ((CANVAS.x * SCALE) as usize, (CANVAS.y * SCALE) as usize);
-        let (ls, edge) = layers(time);
+        let (ls, edge) = layers(time, light);
         let amb = render(&ls, w, h);
         let mut glass = blur(&amb, w, h, 20.0 * SCALE);
         saturate(&mut glass, 1.4);
         let opts = TextureOptions::LINEAR;
         Self {
             time,
+            light,
             amb: ctx.load_texture("ambient", image(&amb, w, h), opts),
             glass: ctx.load_texture("glass", image(&glass, w, h), opts),
             edge,
@@ -216,7 +239,21 @@ pub fn paint(
     let o = (opacity * 255.0).round() as u8;
     let tint = Color32::from_rgba_premultiplied(o, o, o, o);
 
-    p.rect_filled(to_screen.transform_rect(canvas), 0.0, BASE);
+    // Light: the page is #F5F5F5, a panel is white .69 with a dark hairline inside.
+    let (base, panel, hairline) = if amb.light {
+        (
+            Color32::from_gray(0xF5),
+            Color32::from_white_alpha(176),
+            Color32::from_black_alpha(10),
+        )
+    } else {
+        (
+            BASE,
+            Color32::from_rgba_unmultiplied(30, 30, 30, 140),
+            Color32::from_rgba_unmultiplied(255, 255, 255, 10),
+        )
+    };
+    p.rect_filled(to_screen.transform_rect(canvas), 0.0, base);
     p.image(
         amb.amb.id(),
         to_screen.transform_rect(canvas),
@@ -226,16 +263,16 @@ pub fn paint(
     for &r in panels {
         let sr = to_screen.transform_rect(r);
         if blur_on {
-            p.rect_filled(sr, 0.0, BASE);
+            p.rect_filled(sr, 0.0, base);
             p.image(amb.glass.id(), sr, uv(r), tint);
         }
-        p.rect_filled(sr, 0.0, Color32::from_rgba_unmultiplied(30, 30, 30, 140));
+        p.rect_filled(sr, 0.0, panel);
         let px = to_screen.scale().x;
         let hl = Rect::from_min_size(
             sr.min + Vec2::splat(px),
             Vec2::new(sr.width() - 2.0 * px, px),
         );
-        p.rect_filled(hl, 0.0, Color32::from_rgba_unmultiplied(255, 255, 255, 10));
+        p.rect_filled(hl, 0.0, hairline);
         p.rect_stroke(sr, 0.0, (px, amb.edge), egui::StrokeKind::Inside);
     }
 }
