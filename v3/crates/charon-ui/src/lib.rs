@@ -14,9 +14,11 @@ use android_activity::AndroidApp;
 #[cfg(windows)]
 mod app;
 pub mod client;
+pub mod config_edit;
 pub mod dial;
 pub mod flags;
 mod fonts;
+pub mod form;
 mod glass;
 pub mod home;
 mod home_mock;
@@ -26,7 +28,10 @@ pub mod pixel;
 pub mod prefs;
 mod r2;
 pub mod scene;
+pub mod server_form;
 pub mod shell;
+pub mod split;
+pub mod split_view;
 pub mod theme;
 pub mod tr;
 #[cfg(windows)]

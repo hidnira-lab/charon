@@ -28,6 +28,11 @@ const FLAGS: &[Flag] = &[
     ("AU", &[('b', 0x012169), ('w', 0xFFFFFF), ('r', 0xE4002B)], ["wbwrbwbbbwbb", "wwwrwwbbwwwb", "rrrrrrbbbwbb", "wbwrbwbbbbbw", "bbbbbbbwbbbb", "bbwbbbbbbwbb", "bwwwbbbbwwwb", "bbwbbbbbbwbb"]),
 ];
 
+/// Whether the board has a flag for `code`.
+pub fn has(code: &str) -> bool {
+    FLAGS.iter().any(|f| f.0.eq_ignore_ascii_case(code))
+}
+
 /// Draws the flag of `code` with its top left corner at `at`, 12 x 8 pixels
 /// times `scale`. False when the board has no flag for it.
 pub fn flag(p: &Painter, at: Pos2, scale: f32, code: &str) -> bool {

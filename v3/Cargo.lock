@@ -744,6 +744,7 @@ dependencies = [
  "charon-fake",
  "charon-service",
  "eframe",
+ "flate2",
  "fontique",
  "jiff",
  "jni",

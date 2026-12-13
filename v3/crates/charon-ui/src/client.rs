@@ -111,10 +111,20 @@ impl Client {
     }
 
     /// False when there is no connection: nothing was sent.
+    /// A new Config is kept at once, so the next change builds on it; a refusal
+    /// brings the service's own back.
     pub fn send(&self, cmd: Cmd) -> bool {
-        lock(&self.0.out)
+        let config = match &cmd {
+            Cmd::SetConfig(c) => Some(c.clone()),
+            _ => None,
+        };
+        let sent = lock(&self.0.out)
             .as_ref()
-            .is_some_and(|tx| tx.send(cmd).is_ok())
+            .is_some_and(|tx| tx.send(cmd).is_ok());
+        if sent && let Some(config) = config {
+            lock(&self.0.snapshot).config = config;
+        }
+        sent
     }
 }
 
@@ -239,7 +249,10 @@ fn session(shared: &Shared, conn: &Arc<dyn Conn>, wake: &impl Fn()) -> io::Resul
             },
             Some(Payload::Response(r)) => match r.kind {
                 Some(response::Kind::Config(c)) => snap.config = c,
-                Some(response::Kind::Error(e)) => snap.error = Some(e),
+                Some(response::Kind::Error(e)) => {
+                    let _ = tx.send(Cmd::GetConfig(Empty {}));
+                    snap.error = Some(e);
+                }
                 Some(response::Kind::UpdateState(u)) => fold_update(&mut snap, u),
                 _ => continue,
             },

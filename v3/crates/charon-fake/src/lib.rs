@@ -28,10 +28,10 @@ struct Inner {
     waiting: Option<Event>,
     /// Taken by the thread that plays them, when the first client says hello.
     steps: Vec<Step>,
+    config: Config,
 }
 
 struct Hub {
-    config: Config,
     speed: f64,
     auto: bool,
     inner: Mutex<Inner>,
@@ -48,8 +48,8 @@ pub fn server(sc: Scenario, speed: f64, auto: bool) -> Server {
             now_ms: 0,
             waiting: None,
             steps: sc.steps,
+            config: sc.config,
         }),
-        config: sc.config,
         speed: if speed > 0.0 { speed } else { 1.0 },
         auto,
         pressed: Condvar::new(),
@@ -69,7 +69,7 @@ impl Hub {
 
     fn status(&self, inner: &Inner) -> Status {
         let mut status = inner.state.status(inner.now_ms);
-        status.config_version = self.config.version;
+        status.config_version = inner.config.version;
         status
     }
 
@@ -124,14 +124,14 @@ impl Handler for Hub {
         HelloInfo {
             service_version: "fakecore".into(),
             xray_version: "fake".into(),
-            config_version: self.config.version,
+            config_version: inner.config.version,
             status: self.status(&inner),
         }
     }
 
     /// Commands that drive the machine are accepted only when the timeline is
-    /// waiting for exactly that one. `SetConfig` is accepted and ignored: the
-    /// scenario keeps its own.
+    /// waiting for exactly that one. `SetConfig` is kept for the window to read
+    /// back; the scenario's own machine does not see it.
     fn command(&self, cmd: Command) -> Response {
         let kind = match cmd.kind {
             Some(Cmd::Connect(_)) => Kind::Connect,
@@ -143,9 +143,16 @@ impl Handler for Hub {
             Some(Cmd::Release(_)) => Kind::Release,
             Some(Cmd::RetryNow(_)) => Kind::RetryNow,
             Some(Cmd::GetConfig(_)) => {
-                return reply(response::Kind::Config(self.config.clone()));
+                return reply(response::Kind::Config(self.lock().config.clone()));
             }
-            Some(Cmd::SetConfig(_)) => return reply(response::Kind::Ack(Empty {})),
+            Some(Cmd::SetConfig(config)) => {
+                let mut inner = self.lock();
+                inner.config = config;
+                if let Some(server) = self.server.get() {
+                    server.status(&self.status(&inner));
+                }
+                return reply(response::Kind::Ack(Empty {}));
+            }
             _ => return refuse(ErrorCode::ErrorUnsupported, "error.unsupported"),
         };
         self.press(kind, "")

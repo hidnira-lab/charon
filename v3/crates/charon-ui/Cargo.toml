@@ -12,6 +12,8 @@ crate-type = ["rlib", "cdylib"]
 charon-core = { path = "../charon-core" }
 # The pipe: its `Conn` trait, and on Windows the client end.
 charon-service = { path = "../charon-service" }
+# The bundled country table is gzip; already in the tree through png.
+flate2 = "1"
 eframe = { version = "0.38", features = ["android-game-activity", "glow"] }
 # Already in the tree through eframe; used to pick the system Han faces.
 fontique = "0.13"

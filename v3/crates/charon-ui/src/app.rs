@@ -9,11 +9,12 @@ use crate::client::{Client, Link, Snapshot};
 use crate::home::{Frame, Home};
 use crate::home_view::{Do, HomeView, clock};
 use crate::shell::{Action, Model, Page, Shell, rect, text};
+use crate::split::{self, Split};
 use crate::theme::{Colors, DARK, LIGHT};
 use crate::tr::Lang;
 use crate::ui_state::UiState;
 use crate::{fonts, glass, shot_after_frames};
-use charon_core::proto::{Empty, ServerRef, command::Kind as Cmd};
+use charon_core::proto::{Config, Empty, Phase, ServerRef, command::Kind as Cmd};
 use charon_service::pipe::{Conn, win};
 use eframe::egui::{self, Align2, FontId, Stroke, StrokeKind, pos2};
 use jiff::tz::TimeZone;
@@ -30,6 +31,9 @@ pub struct App {
     ambient: glass::Ambient,
     shell: Shell,
     home: Home,
+    split: Split,
+    /// Connect again as soon as the disconnect asked for is done.
+    reconnect: bool,
     zone: TimeZone,
     shot: Option<String>,
 }
@@ -79,6 +83,8 @@ impl App {
                 open: env("CHARON_SIDEBAR") == "1",
             },
             home: Home::new(),
+            split: Split::default(),
+            reconnect: false,
             zone: TimeZone::system(),
             shot: std::env::var("CHARON_SHOT").ok(),
         }
@@ -142,6 +148,22 @@ impl App {
             }
             return;
         }
+        if self.shell.page == Page::Split && s.link == Link::Ready {
+            let frame = split::Frame {
+                c: self.colors,
+                lang: self.lang,
+                snapshot: s,
+                edge: glass::edge(self.ambient.time),
+            };
+            match self.split.show(ui, &frame) {
+                Some(split::Act::Save(config)) => self.save(s, config),
+                Some(split::Act::Reconnect) => {
+                    self.reconnect = self.client.send(Cmd::Disconnect(Empty {}));
+                }
+                None => {}
+            }
+            return;
+        }
         let p = ui.painter().clone();
         text(
             &p,
@@ -173,6 +195,12 @@ impl App {
         );
     }
 
+    /// Sends a changed Config: the service takes exactly the next version.
+    fn save(&mut self, s: &Snapshot, mut config: Config) {
+        config.version = config.version.max(s.status.config_version) + 1;
+        self.client.send(Cmd::SetConfig(config));
+    }
+
     /// What a button asks: a command for the service, or another page.
     fn perform(&mut self, s: &Snapshot, act: Do) {
         let server = |server_id| ServerRef { server_id };
@@ -188,8 +216,7 @@ impl App {
             Do::TurnOnAutoReconnect => {
                 let mut config = s.config.clone();
                 config.settings.get_or_insert_default().auto_reconnect = true;
-                config.version = config.version.max(s.status.config_version) + 1;
-                Cmd::SetConfig(config)
+                return self.save(s, config);
             }
             Do::OpenServers => return self.shell.page = Page::Servers,
             Do::OpenTelemetry => return self.shell.page = Page::Telemetry,
@@ -266,6 +293,10 @@ impl eframe::App for App {
         self.client.take_notices();
         let snapshot = self.client.snapshot();
         let model = self.model(&snapshot);
+        if self.reconnect && snapshot.status.phase() == Phase::Idle {
+            self.reconnect = false;
+            self.client.send(Cmd::Connect(Empty {}));
+        }
 
         let tick = self.background(ui);
         self.page(ui, &snapshot, model.state, tick);
