@@ -27,6 +27,7 @@ use crate::tr::Lang;
 use crate::tray::Tray;
 use crate::tray_view::{self, Command};
 use crate::ui_state::UiState;
+use crate::undo_toast::{self, Press, Toast};
 use crate::updates::{self, Updates};
 use crate::updates_view::{self, Sent};
 use crate::window::{self, Instance, Toasts};
@@ -102,6 +103,8 @@ pub struct App {
     /// Quit once the disconnect asked for is done, or at this time.
     quit_by: Option<Instant>,
     quitting: bool,
+    /// The bar at the bottom: what was just done to the servers.
+    toast: Option<Toast>,
 }
 
 fn now_time() -> glass::Time {
@@ -215,6 +218,7 @@ impl App {
             asking_quit: env("CHARON_PAGE") == "quit",
             quit_by: None,
             quitting: false,
+            toast: None,
         };
         if real && app.prefs.detect_city {
             app.locate(&cc.egui_ctx);
@@ -402,6 +406,7 @@ impl App {
             ..Config::default()
         };
         self.save(s, fresh);
+        self.toast = Some(Toast::new(self.lang.toast_erased()));
         self.prefs.erase();
         self.home.prefs = self.prefs.clone();
         self.setup = None;
@@ -820,7 +825,13 @@ impl App {
                 edge: glass::edge(self.ambient.time),
             };
             match self.servers.show(ui, &frame) {
-                Some(servers::Act::Save(config)) => self.save(s, config),
+                Some(servers::Act::Save(config)) => {
+                    let up = s.status.phase() == Phase::Up;
+                    let carrying = up.then_some(s.status.active_server_id.as_str());
+                    let told = undo_toast::of_change(self.lang, &s.config, &config, carrying);
+                    self.save(s, config);
+                    self.toast = told;
+                }
                 Some(servers::Act::Choose(id)) => self.choose(s, id),
                 Some(servers::Act::Disconnect) => {
                     self.client.send(Cmd::Disconnect(Empty {}));
@@ -1052,6 +1063,13 @@ impl eframe::App for App {
         let ctx = ui.ctx().clone();
         let snapshot = self.client.snapshot();
         let model = self.model(&snapshot);
+        let still = self.prefs.reduce_effects;
+        let pressed = undo_toast::show(&ctx, self.colors.light, self.lang, still, &mut self.toast);
+        if let Some(Press::Undo(removed)) = pressed
+            && let Some(config) = removed.restore(snapshot.config.clone())
+        {
+            self.save(&snapshot, config);
+        }
 
         let tick = self.background(ui);
         let now = ctx.input(|i| i.time);

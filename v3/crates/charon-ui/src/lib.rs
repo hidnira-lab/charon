@@ -58,6 +58,7 @@ mod tray;
 pub mod tray_view;
 pub mod trust;
 pub mod ui_state;
+pub mod undo_toast;
 pub mod updates;
 pub mod updates_view;
 #[cfg(target_os = "android")]
