@@ -11,8 +11,10 @@ use crate::home::{Frame, Home};
 use crate::home_view::{Do, HomeView, clock};
 use crate::prefs::{Prefs, ThemeChoice};
 use crate::servers::{self, Servers};
+use crate::service::{self, Busy, Service};
 use crate::settings::{self, LocationStatus, Machine, Settings, SubPage};
 use crate::shell::{Action, Model, Page, Shell, rect, text};
+use crate::splash::{self, Splash};
 use crate::split::{self, Split};
 use crate::telemetry::{self, Telemetry};
 use crate::theme::{Colors, DARK, LIGHT};
@@ -26,7 +28,7 @@ use charon_core::proto::{
     UpdateStage, command::Kind as Cmd,
 };
 use charon_service::pipe::{Conn, win};
-use eframe::egui::{self, Align2, FontId, Stroke, StrokeKind, pos2};
+use eframe::egui::{self, Align2, Stroke, StrokeKind};
 use jiff::tz::TimeZone;
 use std::sync::Arc;
 use std::sync::mpsc::Receiver;
@@ -63,7 +65,14 @@ pub struct App {
     /// Until when "Copied" shows.
     copied_until: f64,
     choosing: Option<Receiver<system::Chosen>>,
-    installing: Option<Receiver<system::Installed>>,
+    installing: Option<Receiver<system::Elevated>>,
+    /// Over everything while the window starts.
+    splash: Option<Splash>,
+    service: Service,
+    /// How tall the Service screen's column was, to centre it.
+    service_height: f32,
+    starting: Option<Receiver<bool>>,
+    repairing: Option<Receiver<system::Elevated>>,
     /// "Install" was pressed and the service has not handed over the file yet.
     install_wanted: bool,
     /// Connect again as soon as the disconnect asked for is done.
@@ -150,6 +159,11 @@ impl App {
             copied_until: 0.0,
             choosing: None,
             installing: None,
+            splash: (real || env("CHARON_PAGE") == "splash").then(Splash::default),
+            service: Service::default(),
+            service_height: 0.0,
+            starting: None,
+            repairing: None,
             install_wanted: false,
             reconnect: false,
             zone: TimeZone::system(),
@@ -227,11 +241,9 @@ impl App {
         if let Some(end) = self.installing.as_ref().and_then(|r| r.try_recv().ok()) {
             self.installing = None;
             let (stage, key) = match end {
-                system::Installed::Done => (UpdateStage::UpdateUpdated, ""),
-                system::Installed::Declined => (UpdateStage::UpdateReady, ""),
-                system::Installed::Failed => {
-                    (UpdateStage::UpdateCannotCheck, "error.update.failed")
-                }
+                system::Elevated::Done => (UpdateStage::UpdateUpdated, ""),
+                system::Elevated::Declined => (UpdateStage::UpdateReady, ""),
+                system::Elevated::Failed => (UpdateStage::UpdateCannotCheck, "error.update.failed"),
             };
             self.client.set_app_stage(stage, key);
             ctx.request_repaint();
@@ -383,6 +395,94 @@ impl App {
         if still { 0.0 } else { tick }
     }
 
+    fn splash_page(&mut self, ui: &mut egui::Ui, s: &Snapshot) {
+        let ready = s.link == Link::Ready;
+        let hour = self.zone.to_datetime(jiff::Timestamp::now()).hour();
+        let frame = splash::Frame {
+            c: self.colors,
+            lang: self.lang,
+            settled: s.tried || s.link != Link::Connecting,
+            answered: ready,
+            servers: ready.then_some(s.config.servers.len()),
+            first_run: false,
+            hour,
+            reduce: self.prefs.reduce_effects,
+        };
+        let Some(splash) = &mut self.splash else {
+            return;
+        };
+        match splash.show(ui, &frame) {
+            Some(splash::Act::Retry) => self.client.retry_now(),
+            Some(splash::Act::OpenFolder) => system::open_data_folder(),
+            Some(splash::Act::Quit) => ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close),
+            None => {}
+        }
+    }
+
+    /// What the window is doing about a service it cannot use.
+    fn follow_service(&mut self, ctx: &egui::Context, s: &Snapshot) {
+        let now = ctx.input(|i| i.time);
+        if let Some(started) = self.starting.as_ref().and_then(|r| r.try_recv().ok()) {
+            self.starting = None;
+            if started {
+                self.service.launched(now);
+            } else {
+                self.service.gave_up(true);
+            }
+        }
+        if let Some(end) = self.repairing.as_ref().and_then(|r| r.try_recv().ok()) {
+            self.repairing = None;
+            match end {
+                system::Elevated::Done => self.service.launched(now),
+                system::Elevated::Declined => self.service.gave_up(false),
+                system::Elevated::Failed => self.service.gave_up(true),
+            }
+        }
+        if s.tried || s.link != Link::Connecting {
+            self.service.follow(s.link, now);
+        }
+        if self.service.awaiting.is_some() {
+            self.client.retry_now();
+            ctx.request_repaint_after(Duration::from_millis(500));
+        }
+    }
+
+    fn service_page(&mut self, ui: &mut egui::Ui, s: &Snapshot, tick: f64) {
+        // Nothing to say before the first try has ended.
+        if !s.tried && s.link == Link::Connecting && self.service.busy == Busy::Nothing {
+            return;
+        }
+        let Some(kind) = self.service.kind(s.link) else {
+            return;
+        };
+        let ids = [&s.status.active_server_id, &s.status.chosen_server_id];
+        let frame = service::Frame {
+            c: self.colors,
+            lang: self.lang,
+            server: ids.into_iter().find(|i| !i.is_empty()).map(String::as_str),
+            ms: (tick * 1000.0 / FPS) as u64,
+        };
+        let ctx = ui.ctx().clone();
+        let wake = move || ctx.request_repaint();
+        match service::show(ui, &frame, kind, &mut self.service_height) {
+            Some(service::Act::Start) => {
+                self.service.busy = Busy::Starting;
+                self.starting = Some(system::start_service(wake));
+            }
+            Some(service::Act::Repair) => {
+                self.service.busy = Busy::Repairing;
+                self.repairing = Some(system::repair_service(wake));
+            }
+            Some(service::Act::OpenGuide) => {
+                system::open_url(&settings::guide(self.lang, "b10-troubleshooting.md"));
+            }
+            Some(service::Act::Update) => system::open_url(RELEASES),
+            Some(service::Act::OpenCharon) => self.service.recovered = None,
+            Some(service::Act::ReleaseTool) => system::open_release_tool(),
+            None => {}
+        }
+    }
+
     fn copied_note(&self, ui: &egui::Ui) {
         let c = self.colors;
         let words = self.lang.trust_diag_copied();
@@ -495,37 +595,7 @@ impl App {
                 Some(settings::Act::Open(sub)) => self.sub = Some(sub),
                 None => {}
             }
-            return;
         }
-        let p = ui.painter().clone();
-        text(
-            &p,
-            pos2(96.0, 56.0),
-            Align2::LEFT_TOP,
-            self.shell.page.title(self.lang),
-            FontId::new(28.0, fonts::semibold()),
-            self.colors.text,
-            -0.4,
-        );
-        // Temporary, until the Service and Splash screens exist.
-        let line = match s.link {
-            Link::Ready => return,
-            Link::Connecting => "waiting for the service".into(),
-            Link::NeedsUpdate { service_protocol } => {
-                format!("the service speaks protocol {service_protocol}")
-            }
-        };
-        let at = pos2(96.0, 100.0);
-        let font = FontId::monospace(11.0);
-        text(
-            &p,
-            at,
-            Align2::LEFT_TOP,
-            &line,
-            font,
-            self.colors.text2,
-            0.0,
-        );
     }
 
     /// Sends a changed Config: the service takes exactly the next version.
@@ -639,6 +709,7 @@ impl eframe::App for App {
         self.client.take_notices();
         let snapshot = self.client.snapshot();
         self.follow_updates(&ctx, &snapshot);
+        self.follow_service(&ctx, &snapshot);
         let model = self.model(&snapshot);
         if self.reconnect && snapshot.status.phase() == Phase::Idle {
             self.reconnect = false;
@@ -646,20 +717,45 @@ impl eframe::App for App {
         }
 
         let tick = self.background(ui);
-        self.page(ui, &snapshot, model.state, tick);
-        if ctx.input(|i| i.time) < self.copied_until {
-            self.copied_note(ui);
+        let now = ctx.input(|i| i.time);
+        let still = self.prefs.reduce_effects;
+        let alpha = self.splash.as_ref().and_then(|s| s.alpha(now, still));
+        if alpha.is_none() {
+            self.splash = None;
         }
-        let action = self.shell.ui(ui, self.colors, self.lang, &model);
-        if std::mem::take(&mut self.shell.tabbed) && self.sub.take().is_some() {
-            ctx.request_repaint();
-        }
-        // A question covers the chrome too.
-        if self.shell.page == Page::Home
-            && let Some(act) = self.home.overlay(ui, self.colors, self.lang)
-        {
-            self.perform(&snapshot, act);
-        }
+        let covered = self.splash.as_ref().is_some_and(|s| !s.fading(now));
+        let action = if covered {
+            self.splash_page(ui, &snapshot);
+            self.shell.title_bar(ui, self.colors, self.lang)
+        } else {
+            let action = if snapshot.link == Link::Ready && self.service.recovered.is_none() {
+                self.page(ui, &snapshot, model.state, tick);
+                if ctx.input(|i| i.time) < self.copied_until {
+                    self.copied_note(ui);
+                }
+                let action = self.shell.ui(ui, self.colors, self.lang, &model);
+                if std::mem::take(&mut self.shell.tabbed) && self.sub.take().is_some() {
+                    ctx.request_repaint();
+                }
+                // A question covers the chrome too.
+                if self.shell.page == Page::Home
+                    && let Some(act) = self.home.overlay(ui, self.colors, self.lang)
+                {
+                    self.perform(&snapshot, act);
+                }
+                action
+            } else {
+                self.service_page(ui, &snapshot, tick);
+                self.shell.title_bar(ui, self.colors, self.lang)
+            };
+            if let Some(alpha) = alpha {
+                ui.scope(|ui| {
+                    ui.multiply_opacity(alpha);
+                    self.splash_page(ui, &snapshot);
+                });
+            }
+            action
+        };
         match action {
             Some(Action::Drag) => ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag),
             Some(Action::Hide) => ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true)),

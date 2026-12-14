@@ -269,10 +269,13 @@ pub fn staging_dir() -> PathBuf {
     PathBuf::from(data).join("Charon").join("staging")
 }
 
-/// The path goes in through the environment, so no quoting can change it.
-const INSTALL: &str = r"
+/// Runs one program with administrator rights. The path and the arguments go in
+/// through the environment, so no quoting of ours can change the script.
+const ELEVATE: &str = r"
 try {
-  $p = Start-Process -FilePath $env:CHARON_INSTALLER -ArgumentList '/SILENT' -Verb RunAs -PassThru
+  $run = @{ FilePath = $env:CHARON_FILE; Verb = 'RunAs'; PassThru = $true }
+  if ($env:CHARON_ARGS) { $run.ArgumentList = $env:CHARON_ARGS }
+  $p = Start-Process @run
   $p.WaitForExit()
   if ($p.ExitCode -eq 0) { 'done' } else { 'failed' }
 } catch {
@@ -283,36 +286,101 @@ try {
 ";
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Installed {
+pub enum Elevated {
     Done,
     /// The permission question was answered with no.
     Declined,
     Failed,
 }
 
-/// Runs the installer the service staged and verified.
-pub fn install(path: String, wake: impl Fn() + Send + 'static) -> Receiver<Installed> {
+/// Waits until the program has ended.
+fn elevate(file: &Path, args: &str) -> Elevated {
+    let out = quiet("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-Command", ELEVATE])
+        .env("CHARON_FILE", file)
+        .env("CHARON_ARGS", args)
+        .stdout(Stdio::piped())
+        .output();
+    let words = out.map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned());
+    match words.as_deref() {
+        Ok("done") => Elevated::Done,
+        Ok("declined") => Elevated::Declined,
+        _ => Elevated::Failed,
+    }
+}
+
+/// Runs `job` on its own thread and wakes the window when it is done.
+fn in_background<T: Send + 'static>(
+    job: impl FnOnce() -> T + Send + 'static,
+    wake: impl Fn() + Send + 'static,
+) -> Receiver<T> {
     let (done, rx) = channel();
     thread::spawn(move || {
-        let out = is_staged_installer(&path, &staging_dir()).then(|| {
-            quiet("powershell.exe")
-                .args(["-NoProfile", "-NonInteractive", "-Command", INSTALL])
-                .env("CHARON_INSTALLER", &path)
-                .stdout(Stdio::piped())
-                .output()
-        });
-        let words = match out {
-            Some(Ok(o)) => String::from_utf8_lossy(&o.stdout).trim().to_owned(),
-            _ => String::new(),
-        };
-        let _ = done.send(match words.as_str() {
-            "done" => Installed::Done,
-            "declined" => Installed::Declined,
-            _ => Installed::Failed,
-        });
+        let _ = done.send(job());
         wake();
     });
     rx
+}
+
+/// Runs the installer the service staged and verified.
+pub fn install(path: String, wake: impl Fn() + Send + 'static) -> Receiver<Elevated> {
+    let job = move || {
+        if is_staged_installer(&path, &staging_dir()) {
+            elevate(Path::new(&path), "/SILENT")
+        } else {
+            Elevated::Failed
+        }
+    };
+    in_background(job, wake)
+}
+
+/// Where the installer puts Charon. Only administrators can write there.
+fn program_dir() -> PathBuf {
+    let files = std::env::var_os("ProgramFiles").unwrap_or_else(|| r"C:\Program Files".into());
+    PathBuf::from(files).join("Charon")
+}
+
+/// Starts the service; an ordinary user may. True when it is starting or was
+/// already there.
+pub fn start_service(wake: impl Fn() + Send + 'static) -> Receiver<bool> {
+    const ALREADY_RUNNING: i32 = 1056;
+    let job = || {
+        quiet("sc.exe")
+            .args(["start", charon_service::runtime::SERVICE_NAME])
+            .status()
+            .is_ok_and(|s| s.success() || s.code() == Some(ALREADY_RUNNING))
+    };
+    in_background(job, wake)
+}
+
+/// Puts the service back with the script the installer left.
+pub fn repair_service(wake: impl Fn() + Send + 'static) -> Receiver<Elevated> {
+    let job = || {
+        let script = program_dir().join("install.ps1");
+        if !script.is_file() {
+            return Elevated::Failed;
+        }
+        let root = std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into());
+        let shell = PathBuf::from(root).join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
+        let args = format!(
+            "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File \"{}\" -Repair",
+            script.display()
+        );
+        elevate(&shell, &args)
+    };
+    in_background(job, wake)
+}
+
+/// The tool that takes Charon's filters off without the service.
+pub fn open_release_tool() {
+    thread::spawn(|| elevate(&program_dir().join("charon-release.exe"), ""));
+}
+
+/// The folder the service keeps its files in.
+pub fn open_data_folder() {
+    let _ = Command::new("explorer.exe")
+        .arg(staging_dir().parent().unwrap_or(Path::new(r"C:\")))
+        .spawn();
 }
 
 #[cfg(test)]

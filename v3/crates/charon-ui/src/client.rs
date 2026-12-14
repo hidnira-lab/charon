@@ -13,13 +13,15 @@ use charon_core::proto::{
 use charon_service::pipe::Conn;
 use std::collections::{BTreeMap, VecDeque};
 use std::io::{self, Read, Write};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, Instant};
 
-const PROTOCOL: u32 = 1;
-const RETRY: Duration = Duration::from_secs(1);
+pub(crate) const PROTOCOL: u32 = 1;
+/// The wait between tries, as the Service board says it.
+const RETRY: Duration = Duration::from_secs(5);
 const HISTORY: usize = 300;
 const EVENTS: usize = 500;
 /// Log lines kept per source, the same as the service.
@@ -64,6 +66,8 @@ pub enum Link {
 #[derive(Clone, Default)]
 pub struct Snapshot {
     pub link: Link,
+    /// A first try to reach the service has ended, well or not.
+    pub tried: bool,
     pub service_version: String,
     pub xray_version: String,
     pub status: Status,
@@ -93,6 +97,8 @@ pub struct Snapshot {
 struct Shared {
     snapshot: Mutex<Snapshot>,
     out: Mutex<Option<Sender<Cmd>>>,
+    /// Set to end the wait between two tries.
+    poke: AtomicBool,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -127,11 +133,22 @@ impl Client {
                         drop(snap);
                         wake();
                     }
-                    thread::sleep(RETRY);
+                    if !std::mem::replace(&mut lock(&s.snapshot).tried, true) {
+                        wake();
+                    }
+                    let end = Instant::now() + RETRY;
+                    while Instant::now() < end && !s.poke.swap(false, Ordering::Relaxed) {
+                        thread::sleep(Duration::from_millis(100));
+                    }
                 }
             })
             .expect("spawn client thread");
         Self(shared)
+    }
+
+    /// Tries to reach the service without waiting out the pause.
+    pub fn retry_now(&self) {
+        self.0.poke.store(true, Ordering::Relaxed);
     }
 
     pub fn snapshot(&self) -> Snapshot {

@@ -239,7 +239,7 @@ impl Shell {
         action
     }
 
-    fn title_bar(&mut self, ui: &mut Ui, c: &Colors, lang: Lang) -> Option<Action> {
+    pub fn title_bar(&mut self, ui: &mut Ui, c: &Colors, lang: Lang) -> Option<Action> {
         let p = ui.painter().clone();
         let bar = rect(0.0, 0.0, 1024.0, 36.0);
         let bg = if c.light {

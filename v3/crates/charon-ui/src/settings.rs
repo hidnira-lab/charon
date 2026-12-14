@@ -1183,7 +1183,7 @@ fn pair_width(p: &Painter, words: [&str; 2]) -> f32 {
     2.0 * widest + 8.0
 }
 
-fn guide(lang: Lang, file: &str) -> String {
+pub(crate) fn guide(lang: Lang, file: &str) -> String {
     let folder = match lang {
         Lang::En => "en",
         Lang::Id => "id",

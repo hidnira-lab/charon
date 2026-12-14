@@ -35,8 +35,10 @@ mod screen_tests;
 pub mod server_dialogs;
 pub mod server_form;
 pub mod servers;
+pub mod service;
 pub mod settings;
 pub mod shell;
+pub mod splash;
 pub mod split;
 pub mod split_view;
 #[cfg(windows)]

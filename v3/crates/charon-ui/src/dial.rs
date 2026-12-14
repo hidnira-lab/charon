@@ -8,7 +8,9 @@ use crate::ui_state::UiState;
 use eframe::egui::{Color32, Painter, Pos2, Rect, vec2};
 
 #[derive(Clone, Copy)]
-enum Eyes {
+pub(crate) enum Eyes {
+    Sleep,
+    Half,
     Focused,
     Happy,
     Worried,
@@ -76,6 +78,11 @@ const BODY: [&str; 32] = [
 
 fn eye_cells(eyes: Eyes) -> &'static [(usize, usize)] {
     match eyes {
+        Eyes::Sleep => &[(12, 17), (13, 17), (14, 17), (17, 17), (18, 17), (19, 17)],
+        #[rustfmt::skip]
+        Eyes::Half => &[
+            (13, 16), (14, 16), (13, 17), (14, 17), (17, 16), (18, 16), (17, 17), (18, 17),
+        ],
         Eyes::Focused => &[(12, 16), (13, 16), (14, 16), (17, 16), (18, 16), (19, 16)],
         Eyes::Happy => &[(13, 16), (12, 17), (14, 17), (18, 16), (17, 17), (19, 17)],
         #[rustfmt::skip]
@@ -121,6 +128,31 @@ fn ghost_rows(eyes: Eyes, glance: i32, blink: bool) -> Vec<String> {
         }
     }
     grid.into_iter().map(|r| r.into_iter().collect()).collect()
+}
+
+/// The 32 x 32 ghost on its own, `scale` pixels a cell, outlined on Light.
+pub(crate) fn big_ghost(p: &Painter, at: Pos2, scale: f32, eyes: Eyes, blink: bool, light: bool) {
+    let rows = ghost_rows(eyes, 0, blink);
+    let rows: Vec<&str> = rows.iter().map(String::as_str).collect();
+    if light {
+        let edge = Color32::from_rgb(0x2A, 0x2A, 0x2A);
+        for d in [
+            vec2(1.0, 0.0),
+            vec2(-1.0, 0.0),
+            vec2(0.0, 1.0),
+            vec2(0.0, -1.0),
+        ] {
+            pixel::sprite(p, at + d * scale, &rows, scale, |c| {
+                (c != '.').then_some(edge)
+            });
+        }
+    }
+    pixel::sprite(p, at, &rows, scale, |c| match c {
+        'W' => Some(Color32::WHITE),
+        'G' => Some(Color32::from_rgb(0xE1, 0xE1, 0xE1)),
+        'E' => Some(Color32::from_rgb(0x1E, 0x1E, 0x1E)),
+        _ => None,
+    });
 }
 
 /// x, y from the centre of the plate, twinkle clock.
