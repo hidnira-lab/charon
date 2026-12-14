@@ -28,6 +28,8 @@ pub mod home_view;
 pub mod paint;
 pub mod pixel;
 pub mod prefs;
+#[cfg(windows)]
+mod quit_dialog;
 mod r2;
 pub mod scene;
 #[cfg(test)]
@@ -49,15 +51,19 @@ mod system;
 pub mod telemetry;
 pub mod telemetry_view;
 pub mod theme;
+pub mod toast_view;
 pub mod tr;
 #[cfg(windows)]
 mod tray;
+pub mod tray_view;
 pub mod trust;
 pub mod ui_state;
 pub mod updates;
 pub mod updates_view;
 #[cfg(target_os = "android")]
 mod vpn;
+#[cfg(windows)]
+mod window;
 
 /// R3 view state: the glass panels over the ambient.
 struct GlassView {
@@ -85,8 +91,6 @@ pub struct Probe {
     ime: Ime,
     glass: Option<GlassView>,
     home: Option<home_mock::Home>,
-    #[cfg(windows)]
-    tray: Option<tray::Tray>,
 }
 
 impl Probe {
@@ -118,20 +122,7 @@ impl Probe {
                 frames: 0,
             }
         });
-        // CHARON_TRAY=1 adds the R7 tray; closing the window then hides it
-        // (CHARON_TRIM=1 also trims the working set while hidden).
-        #[cfg(windows)]
-        let tray = std::env::var("CHARON_TRAY").is_ok().then(|| {
-            use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-            let RawWindowHandle::Win32(h) = cc.window_handle().unwrap().as_raw() else {
-                unreachable!()
-            };
-            tray::register_aumid();
-            tray::Tray::new(&cc.egui_ctx, h.hwnd.get() as _)
-        });
         Self {
-            #[cfg(windows)]
-            tray,
             home,
             glass,
             link: String::new(),
@@ -172,10 +163,6 @@ impl eframe::App for Probe {
                 "frame {} cpu {cpu:.2} ms",
                 ctx.cumulative_frame_nr()
             ));
-        }
-        #[cfg(windows)]
-        if let Some(t) = &mut self.tray {
-            tray_ui(ui, t);
         }
         // Android Back: close the open sub view, or at the root send the task to
         // the background. The activity is never finished, because winit cannot
@@ -480,44 +467,6 @@ fn mark(what: &str) {
     }
 }
 
-/// R7: close hides to the tray; shows what the tray and the toast sent.
-#[cfg(windows)]
-fn tray_ui(ui: &mut egui::Ui, t: &mut tray::Tray) {
-    let ctx = ui.ctx().clone();
-    if ctx.input(|i| i.viewport().close_requested()) {
-        ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-        tray::hide_window(t.hwnd());
-        if std::env::var("CHARON_TRIM").is_ok() {
-            tray::trim_memory();
-        }
-    }
-    while let Ok(a) = t.asks.try_recv() {
-        t.log.push(format!("{a:?}"));
-    }
-    if let Some(a) = tray::LAST_ACTION.lock().unwrap().take() {
-        t.log.push(format!("toast button: {a}"));
-    }
-    egui::Area::new(egui::Id::unique("tray_log"))
-        .fixed_pos(egui::pos2(700.0, 6.0))
-        .show(&ctx, |ui| {
-            ui.horizontal(|ui| {
-                if ui.button("Connect").clicked() {
-                    tray::set_state(true);
-                    t.log.push("connected".into());
-                }
-                ui.label(
-                    t.log
-                        .iter()
-                        .rev()
-                        .take(2)
-                        .cloned()
-                        .collect::<Vec<_>>()
-                        .join(" | "),
-                );
-            });
-        });
-}
-
 /// Desktop checks: on the third frame, saves a screenshot (header "W H\n", RGBA) and quits.
 fn shot_after_frames(ctx: &egui::Context, path: String) {
     let n = ctx.data_mut(|d| {
@@ -669,7 +618,6 @@ pub fn run_desktop() -> eframe::Result {
         "CHARON_R2",
         "CHARON_R3",
         "CHARON_R3_CELLS",
-        "CHARON_TRAY",
     ]
     .iter()
     .any(|name| std::env::var_os(name).is_some())
@@ -710,6 +658,16 @@ pub fn run_desktop() -> eframe::Result {
 /// The app: a fixed window that draws its own title bar (board HomeDesktop).
 #[cfg(windows)]
 fn run_app() -> eframe::Result {
+    // One window per sign in: closing to the tray would otherwise leave a
+    // second start with two of them.
+    let instance = if app::is_real() {
+        let Some(first) = window::Instance::claim("Charon") else {
+            return Ok(());
+        };
+        Some(first)
+    } else {
+        None
+    };
     let opts = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1024.0, 768.0])
@@ -722,7 +680,7 @@ fn run_app() -> eframe::Result {
     eframe::run_native(
         "Charon",
         opts,
-        Box::new(|cc| Ok(Box::new(app::App::new(cc)))),
+        Box::new(|cc| Ok(Box::new(app::App::new(cc, instance)))),
     )
 }
 

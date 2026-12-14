@@ -183,7 +183,7 @@ impl<'a> HomeView<'a> {
         &self.snapshot.config.servers
     }
 
-    fn index_of_active(&self) -> Option<usize> {
+    pub(crate) fn index_of_active(&self) -> Option<usize> {
         let st = &self.snapshot.status;
         let id = [
             &st.active_server_id,
@@ -211,7 +211,7 @@ impl<'a> HomeView<'a> {
 
     /// The server whose tries ran out, when the service moved on by itself. A
     /// move the user asked for has none.
-    fn failed_before(&self) -> Option<&'a Server> {
+    pub(crate) fn failed_before(&self) -> Option<&'a Server> {
         let i = self.index_of_active()?;
         (self.snapshot.status.on_backup && i > 0).then(|| &self.servers()[i - 1])
     }

@@ -16,7 +16,7 @@ const RUN_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
 /// The installer removes this value on uninstall.
 const RUN_VALUE: &str = "Charon";
 
-fn quiet(program: &str) -> Command {
+pub(crate) fn quiet(program: &str) -> Command {
     let mut c = Command::new(program);
     c.creation_flags(NO_WINDOW)
         .stdin(Stdio::null())

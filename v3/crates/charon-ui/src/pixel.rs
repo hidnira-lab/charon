@@ -119,6 +119,7 @@ pub const CHEV: &str = "M6 8h2v2H6zm2 2h2v2H8zm2 2h2v2h-2zm2 0h2v2h-2zm2-2h2v2h-
 pub const COPY: &str = "M8 6h12v2H8zM4 2h12v2H4zm2 6h2v12H6zM2 4h2v12H2zm6 16h12v2H8zM20 8h2v12h-2zm-4-4h2v2h-2zM4 16h2v2H4z";
 pub const ARROW: &str =
     "M4 11v2h16v-2zm12 2v2h2v-2zm-2 2v2h2v-2zm-2 2v2h2v-2zm4-6V9h2v2zM14 15V7h2v8zm-2 2V5h2v12z";
+pub const WINQ: &str = "M3 4h18v2H3zm0 2h2v14H3zm16 0h2v14h-2zM3 18h18v2H3zM5 8h14v2H5zm4 3h2v2H9zm2 2h2v2h-2zm2-2h2v2h-2zm-4 4h2v2H9zm4 0h2v2h-2z";
 pub const ARROW_DOWN: &str =
     "M11 4h2v12h2v-2h2v-2h2v2h-2v2h-2v2h-2v2h-2v-2H9v-2H7v-2H5v-2h2v2h2v2h2z";
 pub const POWER: &str = "M6 20h12v2H6zM6 2h12v2H6zm12 2h2v2h-2zM4 4h2v2H4zm0 14h2v2H4zm14 0h2v2h-2zM2 6h2v12H2zm18 0h2v12h-2zM9 15h6v2H9zM7 9h2v6H7zm8 0h2v6h-2zm-4-2h2v5h-2z";

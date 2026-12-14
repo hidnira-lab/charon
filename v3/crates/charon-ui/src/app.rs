@@ -4,12 +4,14 @@
 //! For tests by eye: `CHARON_PIPE=<name>` (the fake core's is
 //! `\\.\pipe\charon-fake`), `CHARON_LANG=en|id|zh`, `CHARON_THEME=light`, and for
 //! screenshots `CHARON_SHOT=<file>` (after `CHARON_SHOT_AT` seconds),
-//! `CHARON_PAGE=servers|..`, `CHARON_SIDEBAR=1`.
+//! `CHARON_PAGE=servers|..`, `CHARON_SIDEBAR=1`, `CHARON_TRAY=1` (tray and
+//! notifications against the fake core).
 
 use crate::client::{Client, Link, Snapshot};
 use crate::home::{Frame, Home};
 use crate::home_view::{Do, HomeView, clock};
 use crate::prefs::{Prefs, ThemeChoice};
+use crate::quit_dialog::{self, Choice};
 use crate::servers::{self, Servers};
 use crate::service::{self, Busy, Service};
 use crate::settings::{self, LocationStatus, Machine, Settings, SubPage};
@@ -20,10 +22,14 @@ use crate::splash::{self, Splash};
 use crate::split::{self, Split};
 use crate::telemetry::{self, Telemetry};
 use crate::theme::{Colors, DARK, LIGHT};
+use crate::toast_view;
 use crate::tr::Lang;
+use crate::tray::Tray;
+use crate::tray_view::{self, Command};
 use crate::ui_state::UiState;
 use crate::updates::{self, Updates};
 use crate::updates_view::{self, Sent};
+use crate::window::{self, Instance, Toasts};
 use crate::{fonts, glass, paint, shot_after_frames, system, trust};
 use charon_core::proto::{
     ApplyUpdate, ApplyWhen, Config, Empty, Phase, ServerRef, Settings as Rules, UpdateKind,
@@ -34,7 +40,7 @@ use eframe::egui::{self, Align2, Stroke, StrokeKind};
 use jiff::tz::TimeZone;
 use std::sync::Arc;
 use std::sync::mpsc::Receiver;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// The one animation clock: 8 frames a second, the pace of the pixel art.
 const RELEASES: &str = "https://github.com/hidnira-lab/charon/releases";
@@ -85,6 +91,17 @@ pub struct App {
     reconnect: bool,
     zone: TimeZone,
     shot: Option<String>,
+    hwnd: usize,
+    /// `None` without a tray: closing then quits, and hiding minimizes.
+    tray: Option<Tray>,
+    toasts: Option<Toasts>,
+    /// The try the retry notification shows, while it is up.
+    retry_toast: Option<u32>,
+    /// The "still connected" question is open.
+    asking_quit: bool,
+    /// Quit once the disconnect asked for is done, or at this time.
+    quit_by: Option<Instant>,
+    quitting: bool,
 }
 
 fn now_time() -> glass::Time {
@@ -92,9 +109,10 @@ fn now_time() -> glass::Time {
 }
 
 impl App {
-    pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
+    pub fn new(cc: &eframe::CreationContext<'_>, instance: Option<Instance>) -> Self {
         fonts::install(&cc.egui_ctx);
-        round_corners(cc);
+        let hwnd = window_handle(cc);
+        round_corners(hwnd);
         let env = |name: &str| std::env::var(name).unwrap_or_default();
         let mut prefs = Prefs::load();
         if env("CHARON_THEME") == "light" {
@@ -103,7 +121,7 @@ impl App {
         // The first frame puts the theme of the settings in place.
         let colors = &DARK;
         // A fake core or a screenshot run does not ask Windows where it is.
-        let real = env("CHARON_PIPE").is_empty() && env("CHARON_SHOT").is_empty();
+        let real = is_real();
         let machine = Machine {
             at_sign_in: system::starts_at_sign_in(),
             system_language: system::system_language(),
@@ -129,6 +147,13 @@ impl App {
             "settings" => Page::Settings,
             _ => Page::Home,
         };
+        if let Some(instance) = instance {
+            instance.watch(hwnd, cc.egui_ctx.clone());
+        }
+        // A run against a fake core keeps to itself unless asked.
+        let present = real || env("CHARON_TRAY") == "1";
+        let tray = present.then(|| Tray::new(&cc.egui_ctx, hwnd)).flatten();
+        let toasts = present.then(|| Toasts::new(&cc.egui_ctx, hwnd));
         let mut home = Home::new();
         home.prefs = prefs.clone();
         let mut app = Self {
@@ -183,6 +208,13 @@ impl App {
             reconnect: false,
             zone: TimeZone::system(),
             shot: std::env::var("CHARON_SHOT").ok(),
+            hwnd,
+            tray,
+            toasts,
+            retry_toast: None,
+            asking_quit: env("CHARON_PAGE") == "quit",
+            quit_by: None,
+            quitting: false,
         };
         if real && app.prefs.detect_city {
             app.locate(&cc.egui_ctx);
@@ -395,7 +427,8 @@ impl App {
         let still = self.prefs.reduce_effects;
         let fps = if still { 1.0 } else { FPS };
         let tick = (now * fps).floor();
-        if focused && !minimized {
+        // egui does not know of a window hidden with Win32 calls.
+        if focused && !minimized && window::visible(self.hwnd) {
             let next = (tick + 1.0) / fps - now;
             ctx.request_repaint_after(Duration::from_secs_f64(next.max(0.001)));
         }
@@ -430,7 +463,10 @@ impl App {
         match splash.show(ui, &frame) {
             Some(splash::Act::Retry) => self.client.retry_now(),
             Some(splash::Act::OpenFolder) => system::open_data_folder(),
-            Some(splash::Act::Quit) => ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close),
+            Some(splash::Act::Quit) => {
+                let ctx = ui.ctx().clone();
+                self.quit(&ctx);
+            }
             None => {}
         }
     }
@@ -572,6 +608,167 @@ impl App {
         self.keep(ctx, next);
         self.shell.page = Page::Home;
         ctx.request_repaint();
+    }
+
+    fn quit(&mut self, ctx: &egui::Context) {
+        self.quitting = true;
+        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+    }
+
+    fn hide(&self, ctx: &egui::Context) {
+        if self.tray.is_some() {
+            window::hide(self.hwnd);
+        } else {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+        }
+    }
+
+    /// Closing: at rest Charon just quits. While a session runs it asks, since
+    /// the tunnel lives in the service and goes on.
+    fn request_close(&mut self, ctx: &egui::Context, s: &Snapshot) {
+        if asks_before_quit(s) {
+            // The question needs a window, also when this came from the tray.
+            window::show(self.hwnd);
+            self.asking_quit = true;
+            ctx.request_repaint();
+        } else {
+            self.quit(ctx);
+        }
+    }
+
+    fn answer_quit(&mut self, ctx: &egui::Context, choice: Choice) {
+        self.asking_quit = false;
+        match choice {
+            Choice::HideToTray => self.hide(ctx),
+            Choice::QuitWindow => self.quit(ctx),
+            Choice::DisconnectAndQuit => {
+                self.client.send(Cmd::Disconnect(Empty {}));
+                // The command goes out on another thread: leave when the
+                // service says it is done.
+                let patience = Duration::from_secs(5);
+                self.quit_by = Some(Instant::now() + patience);
+                ctx.request_repaint_after(patience);
+            }
+            Choice::Cancel => {}
+        }
+    }
+
+    /// The notifications for what happened while nobody was looking.
+    fn follow_toasts(&mut self, s: &Snapshot, state: UiState) {
+        let notices = self.client.take_notices();
+        if self.toasts.is_none() {
+            return;
+        }
+        let looking = window::in_front(self.hwnd);
+        let view = self.view(s, state);
+        let told: Vec<_> = notices
+            .iter()
+            .filter(|_| !looking)
+            .filter_map(|n| toast_view::for_notice(&view, n))
+            .collect();
+        let retry = toast_view::reconnecting(&view);
+        let attempt = s.status.attempt;
+        let Some(toasts) = &self.toasts else { return };
+        for spec in &told {
+            toasts.show(spec, false);
+        }
+        // The notification of a retry comes with it and goes when it ends.
+        match retry {
+            Some(spec) => {
+                if !looking && self.retry_toast != Some(attempt) {
+                    toasts.show(&spec, self.retry_toast.is_some());
+                    self.retry_toast = Some(attempt);
+                }
+            }
+            None => {
+                if self.retry_toast.take().is_some() {
+                    toasts.remove(toast_view::Kind::Reconnecting);
+                }
+            }
+        }
+    }
+
+    fn follow_toast_buttons(&mut self, ctx: &egui::Context) {
+        let pressed = self
+            .toasts
+            .as_ref()
+            .map(Toasts::pressed)
+            .unwrap_or_default();
+        for act in pressed {
+            use toast_view::Act;
+            let cmd = match act {
+                Act::SwitchNow => Cmd::SwitchNow(Empty {}),
+                Act::Stop => Cmd::Disconnect(Empty {}),
+                Act::Try(server_id) => Cmd::TryServer(ServerRef { server_id }),
+                Act::RetryNow => Cmd::RetryNow(Empty {}),
+                Act::Release => Cmd::Release(Empty {}),
+                Act::Connect => Cmd::Connect(Empty {}),
+                // The window already came up.
+                Act::Open | Act::Dismiss => continue,
+                Act::SeeUsage => {
+                    self.shell.page = Page::Telemetry;
+                    self.sub = None;
+                    ctx.request_repaint();
+                    continue;
+                }
+            };
+            self.client.send(cmd);
+        }
+    }
+
+    /// Shows the state on the tray and runs what was picked there.
+    fn follow_tray(&mut self, ctx: &egui::Context, s: &Snapshot, state: UiState) {
+        if self.tray.is_none() {
+            return;
+        }
+        let model = if s.link == Link::Ready {
+            tray_view::model(&self.view(s, state))
+        } else {
+            tray_view::unreachable(self.lang)
+        };
+        let light = !self.machine.system_dark;
+        let Some(tray) = &mut self.tray else { return };
+        let picked = tray.picked();
+        tray.update(model, light);
+        for command in picked {
+            let cmd = match command {
+                Command::Connect => Cmd::Connect(Empty {}),
+                Command::Disconnect => Cmd::Disconnect(Empty {}),
+                Command::Cancel => Cmd::Cancel(Empty {}),
+                Command::RetryNow => Cmd::RetryNow(Empty {}),
+                Command::SwitchNow => Cmd::SwitchNow(Empty {}),
+                Command::Release => Cmd::Release(Empty {}),
+                Command::Open => {
+                    window::show(self.hwnd);
+                    ctx.request_repaint();
+                    continue;
+                }
+                Command::CopyEgress => {
+                    ctx.copy_text(s.status.egress_address.clone());
+                    continue;
+                }
+                Command::Select(server_id) => {
+                    self.choose(s, server_id);
+                    continue;
+                }
+                Command::KillSwitch | Command::AutoReconnect => {
+                    let mut config = s.config.clone();
+                    let rules = config.settings.get_or_insert_default();
+                    if command == Command::KillSwitch {
+                        rules.kill_switch = !rules.kill_switch;
+                    } else {
+                        rules.auto_reconnect = !rules.auto_reconnect;
+                    }
+                    self.save(s, config);
+                    continue;
+                }
+                Command::Quit => {
+                    self.request_close(ctx, s);
+                    continue;
+                }
+            };
+            self.client.send(cmd);
+        }
     }
 
     fn copied_note(&self, ui: &egui::Ui) {
@@ -770,43 +967,91 @@ fn meta(view: &HomeView) -> String {
     }
 }
 
-/// Windows 11 does not round a window without a frame unless asked.
-fn round_corners(cc: &eframe::CreationContext<'_>) {
+/// A run against the installed service, not a test by eye against the fake core.
+pub(crate) fn is_real() -> bool {
+    ["CHARON_PIPE", "CHARON_SHOT"]
+        .iter()
+        .all(|name| std::env::var(name).map_or(true, |v| v.is_empty()))
+}
+
+fn asks_before_quit(s: &Snapshot) -> bool {
+    let state = UiState::project(&s.status, !s.config.servers.is_empty());
+    s.link == Link::Ready && tray_view::session_runs(state)
+}
+
+fn window_handle(cc: &eframe::CreationContext<'_>) -> usize {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    match cc.window_handle().map(|h| h.as_raw()) {
+        Ok(RawWindowHandle::Win32(h)) => h.hwnd.get() as usize,
+        _ => 0,
+    }
+}
+
+/// Windows 11 does not round a window without a frame unless asked.
+fn round_corners(hwnd: usize) {
     use windows_sys::Win32::Graphics::Dwm::{
         DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DwmSetWindowAttribute,
     };
-    if let Ok(handle) = cc.window_handle()
-        && let RawWindowHandle::Win32(h) = handle.as_raw()
-    {
-        let preference = DWMWCP_ROUND;
-        // SAFETY: a live window of this process and a value of the stated size.
-        unsafe {
-            DwmSetWindowAttribute(
-                h.hwnd.get() as _,
-                DWMWA_WINDOW_CORNER_PREFERENCE as u32,
-                (&raw const preference).cast(),
-                size_of_val(&preference) as u32,
-            );
-        }
+    let preference = DWMWCP_ROUND;
+    // SAFETY: a live window of this process (or none, which fails) and a value
+    // of the stated size.
+    unsafe {
+        DwmSetWindowAttribute(
+            hwnd as _,
+            DWMWA_WINDOW_CORNER_PREFERENCE as u32,
+            (&raw const preference).cast(),
+            size_of_val(&preference) as u32,
+        );
     }
 }
 
 impl eframe::App for App {
-    fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
-        let ctx = ui.ctx().clone();
-        self.sync(&ctx);
-        // Toasts come with the tray (stage 6); until then notices are dropped.
-        self.client.take_notices();
+    /// Runs before every frame, and instead of one while the window is hidden.
+    fn logic(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
+        self.sync(ctx);
         let snapshot = self.client.snapshot();
-        self.follow_updates(&ctx, &snapshot);
-        self.follow_service(&ctx, &snapshot);
-        self.follow_setup(&ctx, &snapshot);
-        let model = self.model(&snapshot);
+        self.follow_updates(ctx, &snapshot);
+        self.follow_service(ctx, &snapshot);
+        self.follow_setup(ctx, &snapshot);
         if self.reconnect && snapshot.status.phase() == Phase::Idle {
             self.reconnect = false;
             self.client.send(Cmd::Connect(Empty {}));
         }
+        let state = UiState::project(&snapshot.status, !snapshot.config.servers.is_empty());
+        self.follow_toasts(&snapshot, state);
+        self.follow_toast_buttons(ctx);
+        self.follow_tray(ctx, &snapshot, state);
+        if let Some(by) = self.quit_by
+            && (snapshot.status.phase() == Phase::Idle || Instant::now() >= by)
+        {
+            self.quit_by = None;
+            self.quit(ctx);
+        }
+        // Alt+F4 and the taskbar close the window the same way the cross does.
+        // An installer this window started must get its way, or it cannot
+        // replace the program; so must a screenshot run.
+        if ctx.input(|i| i.viewport().close_requested()) && !self.quitting {
+            if self.installing.is_none() && self.shot.is_none() && asks_before_quit(&snapshot) {
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                self.request_close(ctx, &snapshot);
+            } else {
+                self.quitting = true;
+            }
+        }
+    }
+
+    fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
+        // Dropping the icon takes it off the taskbar.
+        self.tray = None;
+        if let Some(toasts) = &self.toasts {
+            toasts.clear();
+        }
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        let snapshot = self.client.snapshot();
+        let model = self.model(&snapshot);
 
         let tick = self.background(ui);
         let now = ctx.input(|i| i.time);
@@ -854,10 +1099,15 @@ impl eframe::App for App {
             }
             action
         };
+        if self.asking_quit
+            && let Some(choice) = quit_dialog::show(&ctx, self.colors, self.lang)
+        {
+            self.answer_quit(&ctx, choice);
+        }
         match action {
             Some(Action::Drag) => ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag),
-            Some(Action::Hide) => ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true)),
-            Some(Action::Quit) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+            Some(Action::Hide) => self.hide(&ctx),
+            Some(Action::Quit) => self.request_close(&ctx, &snapshot),
             None => {}
         }
         ui.painter().rect_stroke(
