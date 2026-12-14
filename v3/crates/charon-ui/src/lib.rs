@@ -25,6 +25,7 @@ mod glass;
 pub mod home;
 mod home_mock;
 pub mod home_view;
+pub mod logo;
 pub mod paint;
 pub mod pixel;
 pub mod prefs;

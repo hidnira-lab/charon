@@ -105,6 +105,8 @@ pub struct App {
     quitting: bool,
     /// The bar at the bottom: what was just done to the servers.
     toast: Option<Toast>,
+    /// The page on screen and since when, for it to fade in.
+    shown: ((Page, Option<SubPage>), f64),
 }
 
 fn now_time() -> glass::Time {
@@ -167,7 +169,7 @@ impl App {
             shell: Shell {
                 page,
                 open: env("CHARON_SIDEBAR") == "1",
-                tabbed: false,
+                ..Shell::default()
             },
             home,
             split: Split::default(),
@@ -219,6 +221,7 @@ impl App {
             quit_by: None,
             quitting: false,
             toast: None,
+            shown: ((Page::Home, None), f64::MIN),
         };
         if real && app.prefs.detect_city {
             app.locate(&cc.egui_ctx);
@@ -241,6 +244,16 @@ impl App {
                 ThemeChoice::Dark => egui::ThemePreference::Dark,
                 ThemeChoice::Light => egui::ThemePreference::Light,
             });
+        }
+        // "Reduce effects" stops egui's own motion, and the drawer and pills
+        // that follow it.
+        let motion = if self.prefs.reduce_effects {
+            0.0
+        } else {
+            1.0 / 12.0
+        };
+        if ctx.global_style().animation_time != motion {
+            ctx.all_styles_mut(|s| s.animation_time = motion);
         }
         let light = ctx.theme() == egui::Theme::Light;
         if light != self.colors.light {
@@ -776,6 +789,23 @@ impl App {
         }
     }
 
+    /// How far the page has faded in, in 240 ms after another one was picked.
+    fn page_fade(&mut self, ctx: &egui::Context) -> f32 {
+        let now = ctx.input(|i| i.time);
+        let here = (self.shell.page, self.sub);
+        if self.shown.0 != here {
+            // The first page of the window is simply there.
+            let first = self.shown.1 == f64::MIN && here == (Page::Home, None);
+            self.shown = (here, if first { f64::MIN } else { now });
+        }
+        let t = ((now - self.shown.1) / 0.24).clamp(0.0, 1.0) as f32;
+        if self.prefs.reduce_effects || t >= 1.0 {
+            return 1.0;
+        }
+        ctx.request_repaint();
+        1.0 - (1.0 - t).powi(3)
+    }
+
     fn copied_note(&self, ui: &egui::Ui) {
         let c = self.colors;
         let words = self.lang.trust_diag_copied();
@@ -951,6 +981,7 @@ impl App {
             meta: meta(&view),
             servers: s.config.servers.len(),
             armed: u8::from(settings.kill_switch) + u8::from(settings.auto_reconnect),
+            animate: false,
         }
     }
 }
@@ -1064,7 +1095,11 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         let snapshot = self.client.snapshot();
-        let model = self.model(&snapshot);
+        let mut model = self.model(&snapshot);
+        let looked_at = ctx.input(|i| {
+            i.viewport().focused.unwrap_or(true) && !i.viewport().minimized.unwrap_or(false)
+        });
+        model.animate = looked_at && !self.prefs.reduce_effects && window::visible(self.hwnd);
         let still = self.prefs.reduce_effects;
         let pressed = undo_toast::show(&ctx, self.colors.light, self.lang, still, &mut self.toast);
         if let Some(Press::Undo(removed)) = pressed
@@ -1092,7 +1127,11 @@ impl eframe::App for App {
                 setup::title_tag(ui, self.colors, self.lang);
                 action
             } else if usable {
-                self.page(ui, &snapshot, model.state, tick);
+                let fade = self.page_fade(&ctx);
+                ui.scope(|ui| {
+                    ui.multiply_opacity(fade);
+                    self.page(ui, &snapshot, model.state, tick);
+                });
                 if ctx.input(|i| i.time) < self.copied_until {
                     self.copied_note(ui);
                 }

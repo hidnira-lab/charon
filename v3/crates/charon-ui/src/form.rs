@@ -235,8 +235,20 @@ pub fn segments(
     let width = (track.width() - 6.0 - 2.0 * (n - 1.0)) / n;
     let size = if track.height() > 30.0 { 10.0 } else { 9.0 };
     let mut pressed = None;
+    let left_of = |i: usize| track.left() + 3.0 + i as f32 * (width + 2.0);
+    // The pill slides to the picked segment (board: segA).
+    let slide = if ui.style().animation_time > 0.0 {
+        0.28
+    } else {
+        0.0
+    };
+    let at =
+        ui.ctx()
+            .animate_value_with_time(ui.scope_id().with((id, "pill")), left_of(picked), slide);
+    let pill = rect(at, track.top() + 3.0, width, track.height() - 6.0);
+    p.rect_filled(pill, 7.0, c.text);
     for (i, name) in labels.iter().enumerate() {
-        let x = track.left() + 3.0 + i as f32 * (width + 2.0);
+        let x = left_of(i);
         let r = rect(x, track.top() + 3.0, width, track.height() - 6.0);
         let dead = off == Some(i);
         let response = if dead {
@@ -244,16 +256,16 @@ pub fn segments(
         } else {
             area(ui, r, (id, i), name)
         };
-        let ink = if i == picked {
-            p.rect_filled(r, 7.0, c.text);
-            c.bg
-        } else if dead {
+        let off_ink = if dead {
             c.text2.gamma_multiply(0.45)
         } else if response.hovered() {
             c.text
         } else {
             c.text2
         };
+        // A label under the moving pill takes its ink as the pill covers it.
+        let covered = (1.0 - (pill.left() - x).abs() / width).clamp(0.0, 1.0);
+        let ink = off_ink.lerp_to_gamma(c.bg, covered);
         let words = paint::pill_width(p, name, bold(size), 0.0) + name.chars().count() as f32 * 0.6;
         let lead = if icons.get(i).is_some() { 20.0 } else { 0.0 };
         let left = r.center().x - (words + lead) / 2.0;

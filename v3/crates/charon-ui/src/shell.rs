@@ -2,6 +2,7 @@
 //! bar (36 px), rail (72 px), the sidebar that slides over the page, and the
 //! status chip. All coordinates are board pixels of the 1024 x 768 window.
 
+use crate::logo::LivingLogo;
 use crate::theme::{Colors, Tone, rgba};
 use crate::tr::Lang;
 use crate::ui_state::{Family, UiState};
@@ -70,6 +71,16 @@ pub struct Model {
     pub servers: usize,
     /// How many of the two failsafes are on.
     pub armed: u8,
+    /// The window is looked at and effects are on.
+    pub animate: bool,
+}
+
+impl Model {
+    /// The logo does not answer while the tunnel is busy (board: pokable).
+    fn pokable(&self) -> bool {
+        use UiState::*;
+        !matches!(self.state, Verifying | Blocked | Reconnecting | Switching)
+    }
 }
 
 #[derive(Default)]
@@ -78,6 +89,7 @@ pub struct Shell {
     pub open: bool,
     /// A tab was pressed since this was last cleared.
     pub tabbed: bool,
+    pub(crate) logo: LivingLogo,
 }
 
 pub fn rect(x: f32, y: f32, w: f32, h: f32) -> Rect {
@@ -311,7 +323,13 @@ impl Shell {
         p.rect_filled(rect(0.0, 36.0, 72.0, 732.0), 0.0, bg);
         p.vline(71.5, 36.0..=768.0, Stroke::new(1.0, hairline(c)));
 
-        pixel::logo(&p, pos2(21.0, 54.0), 2.0, c.light);
+        // The open drawer draws its own over this one.
+        if self.open {
+            pixel::logo(&p, pos2(21.0, 54.0), 2.0, c.light);
+        } else {
+            let at = pos2(21.0, 54.0);
+            self.logo.show(ui, c, lang, at, m.pokable(), m.animate);
+        }
 
         let expand = rect(15.0, 98.0, 44.0, 32.0);
         let response = area(ui, expand, "expand", lang.rail_expand());
@@ -372,7 +390,11 @@ impl Shell {
     /// 232 px over the page below the title bar, with its scrim. Slides in
     /// 300 ms and back in 200 ms (board: mDrawer).
     fn sidebar(&mut self, ui: &mut Ui, c: &Colors, lang: Lang, m: &Model) {
-        let seconds = if self.open { 0.3 } else { 0.2 };
+        let seconds = match (ui.style().animation_time > 0.0, self.open) {
+            (false, _) => 0.0,
+            (true, true) => 0.3,
+            (true, false) => 0.2,
+        };
         let t = ui
             .ctx()
             .animate_bool_with_time(ui.scope_id().with("sidebar"), self.open, seconds);
@@ -404,7 +426,8 @@ impl Shell {
         ui.interact(panel, ui.scope_id().with("panel"), Sense::click());
         p.vline(left + 231.5, 36.0..=768.0, Stroke::new(1.0, hairline(c)));
 
-        pixel::logo(&p, pos2(left + 26.0, 54.0), 2.0, c.light);
+        let at = pos2(left + 26.0, 54.0);
+        self.logo.show(ui, c, lang, at, m.pokable(), m.animate);
         text(
             &p,
             pos2(left + 68.0, 70.0),
@@ -567,6 +590,7 @@ mod tests {
             meta: "ready".into(),
             servers: 1,
             armed: 2,
+            animate: false,
         };
         let mut action = None;
         let mut output = ctx.run_ui(input, |ui| {
