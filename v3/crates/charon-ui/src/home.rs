@@ -823,7 +823,7 @@ fn mini_chip(p: &Painter, c: &Colors, right: f32, y: f32, chip: &Chip, ms: u64) 
     );
 }
 
-fn quota_colors(c: &Colors, tone: QuotaTone) -> (Color32, Color32, Color32) {
+pub(crate) fn quota_colors(c: &Colors, tone: QuotaTone) -> (Color32, Color32, Color32) {
     match tone {
         QuotaTone::Ok => (c.connected.dot, c.connected.soft, c.text2),
         QuotaTone::Warn => (c.transition.dot, c.transition.soft, c.transition.text),

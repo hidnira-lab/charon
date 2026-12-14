@@ -1,14 +1,17 @@
 //! Real clicks on the Servers and Split screens: a control is found by its
 //! accessible name, and what the screen asks for is checked.
 
-use crate::client::{Link, Snapshot};
+use crate::client::{Link, Logs, Snapshot};
 use crate::config_edit;
+use crate::home_view::HomeView;
 use crate::servers::{self, Servers};
 use crate::split::{self, Split};
+use crate::telemetry::{self, Telemetry};
 use crate::theme::DARK;
 use crate::tr::Lang;
+use crate::ui_state::UiState;
 use crate::{fonts, shell};
-use charon_core::proto::{Config, Phase, Server};
+use charon_core::proto::{Config, LogLine, Phase, Server};
 use eframe::egui::{self, Color32, Event, Key, Modifiers, PointerButton, Pos2, accesskit, pos2};
 
 struct Window<S, A> {
@@ -17,6 +20,8 @@ struct Window<S, A> {
     show: fn(&mut S, &mut egui::Ui, &Snapshot) -> Option<A>,
     snapshot: Snapshot,
     nodes: Vec<(String, accesskit::Rect)>,
+    /// The last text put on the clipboard.
+    copied: String,
 }
 
 impl<S, A> Window<S, A> {
@@ -39,6 +44,7 @@ impl<S, A> Window<S, A> {
             show,
             snapshot,
             nodes: Vec::new(),
+            copied: String::new(),
         };
         window.settle();
         window
@@ -62,6 +68,11 @@ impl<S, A> Window<S, A> {
                 .iter()
                 .filter_map(|(_, n)| Some((n.label()?.to_owned(), n.bounds()?)))
                 .collect();
+        }
+        for command in &output.platform_output.commands {
+            if let egui::OutputCommand::CopyText(text) = command {
+                self.copied = text.clone();
+            }
         }
         // Nothing paints here, so the font textures are thrown away.
         output.textures_delta.clear();
@@ -257,4 +268,50 @@ fn a_typed_rule_is_saved_with_enter() {
     assert_eq!(rules.len(), 1);
     assert_eq!(rules[0].value, "example.net");
     assert!(rules[0].include_subdomains);
+}
+
+fn telemetry_window() -> Window<Telemetry, telemetry::Act> {
+    let show = |s: &mut Telemetry, ui: &mut egui::Ui, snapshot: &Snapshot| {
+        let frame = telemetry::Frame {
+            c: &DARK,
+            view: HomeView {
+                lang: Lang::En,
+                snapshot,
+                state: UiState::Disconnected,
+                now_ms: 0,
+                zone: jiff::tz::TimeZone::UTC,
+            },
+            edge: Color32::GRAY,
+            ms: 0,
+        };
+        s.show(ui, &frame)
+    };
+    Window::new(Telemetry::default(), show, config())
+}
+
+#[test]
+fn the_core_log_offers_diagnostics() {
+    let mut w = telemetry_window();
+    let export = Lang::En.telemetry_export_diagnostics_btn();
+    assert!(w.find(export).is_none());
+    w.click(Lang::En.telemetry_tab_core());
+    assert!(matches!(w.click(export), Some(telemetry::Act::Diagnostics)));
+}
+
+#[test]
+fn copy_takes_the_lines_of_the_open_log() {
+    let mut w = telemetry_window();
+    let line = |seq, text: &str| LogLine {
+        seq,
+        text: text.into(),
+        ..Default::default()
+    };
+    let mut logs = Logs::default();
+    logs.access.push_back(line(1, "one"));
+    logs.access.push_back(line(2, "two"));
+    logs.core.push_back(line(1, "core"));
+    w.snapshot.logs = logs.into();
+    w.settle();
+    w.click(Lang::En.telemetry_copy_btn());
+    assert_eq!(w.copied, "one\ntwo");
 }

@@ -36,6 +36,8 @@ pub mod servers;
 pub mod shell;
 pub mod split;
 pub mod split_view;
+pub mod telemetry;
+pub mod telemetry_view;
 pub mod theme;
 pub mod tr;
 #[cfg(windows)]

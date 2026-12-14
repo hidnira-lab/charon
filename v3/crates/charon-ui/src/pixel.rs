@@ -116,6 +116,80 @@ pub const DOWNLOAD: &str = "M21 15v4h-2v-4zm-2 4v2H5v-2zM5 15v4H3v-4zm8-12v14h-2
 pub const QR: &str = "M3 3h8v8H3zm2 2v4h4V5zm8-2h8v8h-8zm2 2v4h4V5zM3 13h8v8H3zm2 2v4h4v-4zm8-2h2v2h-2zm4 0h4v2h-4zm-4 4h2v4h-2zm2 2h2v2h-2zm2-2h4v2h-4zm2 2h2v2h-2zM6 6h2v2H6zm10 0h2v2h-2zM6 16h2v2H6z";
 pub const CHEV: &str = "M6 8h2v2H6zm2 2h2v2H8zm2 2h2v2h-2zm2 0h2v2h-2zm2-2h2v2h-2zm2-2h2v2h-2z";
 
+pub const COPY: &str = "M8 6h12v2H8zM4 2h12v2H4zm2 6h2v12H6zM2 4h2v12H2zm6 16h12v2H8zM20 8h2v12h-2zm-4-4h2v2h-2zM4 16h2v2H4z";
+pub const ARROW_DOWN: &str =
+    "M11 4h2v12h2v-2h2v-2h2v2h-2v2h-2v2h-2v2h-2v-2H9v-2H7v-2H5v-2h2v2h2v2h2z";
+pub const POWER: &str = "M6 20h12v2H6zM6 2h12v2H6zm12 2h2v2h-2zM4 4h2v2H4zm0 14h2v2H4zm14 0h2v2h-2zM2 6h2v12H2zm18 0h2v12h-2zM9 15h6v2H9zM7 9h2v6H7zm8 0h2v6h-2zm-4-2h2v5h-2z";
+pub const SERVICE: &str = "M10 2h4v3h-4zM10 19h4v3h-4zM2 10h3v4H2zM19 10h3v4h-3zM5 4h2v2H5zm12 0h2v2h-2zM5 18h2v2H5zm12 0h2v2h-2zM7 6h10v2H7zm0 10h10v2H7zM6 8h2v8H6zm10 0h2v8h-2zm-6 2h4v4h-4z";
+pub const HOUSE: &str = "M11 2h2v2h-2zM9 4h2v2H9zm4 0h2v2h-2zM7 6h2v2H7zm8 0h2v2h-2zM5 8h2v2H5zm12 0h2v2h-2zM3 10h18v2H3zm2 2h2v8H5zm12 0h2v8h-2zM7 18h10v2H7zm3-4h4v4h-4z";
+pub const DNS: &str = "M3 3h18v2H3zm0 2h2v4H3zm16 0h2v4h-2zM3 9h18v2H3zm4-3h2v2H7zM3 13h18v2H3zm0 2h2v4H3zm16 0h2v4h-2zM3 19h18v2H3zm4-3h2v2H7z";
+pub const BLOCK: &str = "M8 2h8v2H8zM5 4h3v2H5zm11 0h3v2h-3zM3 6h2v3H3zm16 0h2v3h-2zM2 9h2v6H2zm18 0h2v6h-2zM3 15h2v3H3zm16 0h2v3h-2zM5 18h3v2H5zm11 0h3v2h-3zM8 20h8v2H8zM7 7h2v2H7zm2 2h2v2H9zm2 2h2v2h-2zm2 2h2v2h-2zm2 2h2v2h-2z";
+pub const ADAPTER: &str =
+    "M4 4h16v2H4zm0 14h16v2H4zM2 6h2v12H2zm18 0h2v12h-2zM7 9h4v2H7zm0 4h10v2H7zm6-4h4v2h-4z";
+pub const SHIELD: &str = "M4 2h16v2H4zM2 4h2v10H2zm18 0h2v10h-2zM4 14h2v2H4zm2 2h2v2H6zm4 4h4v2h-4zm10-6h-2v2h2zm-2 2h-2v2h2zm-2 2h-2v2h2zm-6 0H8v2h2z";
+pub const MONITOR: &str = "M2 4h20v13H2zM4 6v9h16V6zM8 19h8v2H8z";
+pub const MOON: &str = "M18 22H8v-2h10v2ZM8 20H6v-2h2v2Zm12 0h-2v-2h2v2ZM6 18H4v-2h2v2Zm16 0h-2v-4h-2v-2h2v-2h2v8ZM4 16H2V6h2v10Zm14 0h-6v-2h6v2Zm-6-2h-2v-2h2v2Zm-2-2H8V6h2v6ZM6 6H4V4h2v2Zm8-2h-2v2h-2V4H6V2h8v2Z";
+pub const SUN: &str = "M13 22h-2v-3h2v3Zm-6-3H5v-2h2v2Zm12 0h-2v-2h2v2Zm-4-2H9v-2h6v2Zm-6-2H7V9h2v6Zm8 0h-2V9h2v6ZM5 13H2v-2h3v2Zm17 0h-3v-2h3v2Zm-7-4H9V7h6v2ZM7 7H5V5h2v2Zm12 0h-2V5h2v2Zm-6-2h-2V2h2v3Z";
+pub const PHONE: &str = "M6 2h12v2H6zM4 4h2v16H4zm14 0h2v16h-2zM6 20h12v2H6zm4-3h4v2h-4z";
+pub const EXT: &str = "M11 5H5v2h6V5ZM5 7H3v12h2V7Zm12 12H5v2h12v-2Zm2-6h-2v6h2v-6Zm-8 0H9v2h2v-2Zm2-2h-2v2h2v-2Zm2-2h-2v2h2V9Zm2-2h-2v2h2V7Zm2-2h-2v2h2V5Zm2-2h-2v8h2V3ZM21 3h-8v2h8V3Z";
+pub const FILE: &str = "M5 2h10v2H5zm10 2h2v2h-2zm2 2h2v16H5V4h2v16h10zm-4-4h2v6h4v2h-6z";
+pub const CHEV_RIGHT: &str = "M16 13v-2h-2v2h2Zm-2-2V9h-2v2h2Zm0 4v-2h-2v2h2Zm-2-6V7h-2v2h2Zm0 8v-2h-2v2h2ZM10 7V5H8v2h2Zm0 12v-2H8v2h2Z";
+pub const BOOK: &str = "M2 3h9v2H2zM0 19h11v2H0zM13 3h9v2h-9zm0 16h11v2H13zM11 5h2v18h-2zM0 5h2v14H0zm22 0h2v14h-2zm-7 2h5v2h-5zm0 4h5v2h-5zm0 4h2v2h-2z";
+pub const WRENCH: &str = "M14 2h6v2h-6zm6 2h2v6h-2zm-4 2h2v2h-2zm-2-2h2v2h-2zm4 6h-6v-2h6zm-8 0h2v2h-2zm-2 2h2v2H8zm-2 2h2v2H6zm-2 2h2v2H4zm-2 2h2v2H2zm2 2h2v2H4z";
+pub const EYE: &str = "M8 6h8v2H8zM4 8h4v2H4zm12 0h4v2h-4zM2 10h2v4H2zm18 0h2v4h-2zM4 14h4v2H4zm12 0h4v2h-4zM8 16h8v2H8zm2-6h4v4h-4z";
+
+/// The 16 x 16 ghost with a face of the boards' FACES, rows 5 to 7.
+fn ghost16(face: [&'static str; 3]) -> [&'static str; 16] {
+    let mut rows = [
+        "................",
+        ".......WW.......",
+        ".......WW.......",
+        ".......WW.......",
+        "......WWWW......",
+        "",
+        "",
+        "",
+        "..WWWWWWWWWWWW..",
+        ".....WWWWWW.....",
+        "......GGGG......",
+        "......GGGG......",
+        ".......GG.......",
+        ".......GG.......",
+        ".......GG.......",
+        "................",
+    ];
+    rows[5..8].copy_from_slice(&face);
+    rows
+}
+
+/// Two lines for eyes, as the Telemetry board draws a sleeper.
+pub const ASLEEP: [&str; 3] = ["......WWWW......", ".....WWWWWW.....", "....WEEWWEEW...."];
+pub const WORRIED: [&str; 3] = ["......WEWE......", ".....WWEWEW.....", "....WWWWWWWW...."];
+
+/// The small ghost with `face`, `scale` pixels a cell, outlined on Light.
+pub fn ghost(p: &Painter, at: Pos2, scale: f32, face: [&'static str; 3], light: bool) {
+    let rows = ghost16(face);
+    if light {
+        let outline = Color32::from_rgb(0x2A, 0x2A, 0x2A);
+        for d in [
+            vec2(1.0, 0.0),
+            vec2(-1.0, 0.0),
+            vec2(0.0, 1.0),
+            vec2(0.0, -1.0),
+        ] {
+            sprite(p, at + d * scale, &rows, scale, |c| {
+                (c != '.').then_some(outline)
+            });
+        }
+    }
+    sprite(p, at, &rows, scale, |c| match c {
+        'W' => Some(Color32::WHITE),
+        'G' => Some(Color32::from_rgb(0xE1, 0xE1, 0xE1)),
+        'E' => Some(Color32::from_rgb(0x1E, 0x1E, 0x1E)),
+        _ => None,
+    });
+}
+
 /// The filled cells of an icon on its 24 x 24 grid, as (x, y, length) runs.
 /// The paths only move along the axes, so the winding of a cell is the signed
 /// count of the vertical edges to its right.

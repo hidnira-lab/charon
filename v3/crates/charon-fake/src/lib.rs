@@ -6,10 +6,11 @@
 //! triggers: the timeline waits until a client sends that command, unless `auto`
 //! is on. The clock of every snapshot is the scenario's own time.
 
+use charon_core::logbuf::Ring;
 use charon_core::machine::{Effect, Event, Kind, State, step};
 use charon_core::proto::{
-    Command, Config, Empty, Error, ErrorCode, Notice, Response, Status, command::Kind as Cmd,
-    response,
+    Command, Config, Empty, Error, ErrorCode, LogLevel, LogSource, Notice, Phase, Response, Status,
+    Throughput, command::Kind as Cmd, response,
 };
 use charon_core::scenario::{Scenario, Step};
 use charon_service::pipe::{Handler, HelloInfo, Options, Rings, Server};
@@ -57,9 +58,60 @@ pub fn server(sc: Scenario, speed: f64, auto: bool) -> Server {
         me: OnceLock::new(),
     });
     let _ = hub.me.set(Arc::downgrade(&hub));
-    let server = Server::new(hub.clone(), Rings::default(), Options::default());
+    let server = Server::new(hub.clone(), sample_logs(), Options::default());
     let _ = hub.server.set(server.clone());
+    meter(std::sync::Arc::downgrade(&hub));
     server
+}
+
+/// A few lines in both log buffers, with documentation addresses only.
+fn sample_logs() -> Rings {
+    let core = Arc::new(Ring::new(LogSource::CharonCore));
+    let access = Arc::new(Ring::new(LogSource::XrayAccess));
+    let start = 1_767_225_600_000;
+    for (i, (level, text)) in [
+        (LogLevel::Info, "service: fake core started"),
+        (LogLevel::Info, "gate: armed, the server address is permitted"),
+        (LogLevel::Warn, "verify: the first try timed out, trying again"),
+        (LogLevel::Error, "xray: exited unexpectedly with a very long explanation that does not fit on one row of the log card"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        core.append(level as i32, text, start + 1000 * i as i64);
+    }
+    for i in 0..40 {
+        let udp = if i % 5 == 0 { "udp" } else { "tcp" };
+        let verdict = if i % 13 == 7 { "rejected" } else { "accepted" };
+        let line = format!(
+            "from tcp:127.0.0.1:{} {verdict} {udp}:192.0.2.{}:443 [tun-in >> proxy]",
+            50_000 + i,
+            1 + i % 20,
+        );
+        access.append(LogLevel::Info as i32, &line, start + 500 * i);
+    }
+    Rings {
+        core: Some(core),
+        access: Some(access),
+    }
+}
+
+/// One made up sample a second while the tunnel is up.
+fn meter(hub: std::sync::Weak<Hub>) {
+    thread::spawn(move || {
+        for i in 0u64.. {
+            thread::sleep(Duration::from_secs(1));
+            let Some(hub) = hub.upgrade() else { return };
+            let up = hub.lock().state.status(0).phase() == Phase::Up;
+            if let (true, Some(server)) = (up, hub.server.get()) {
+                server.throughput(&Throughput {
+                    down_bps: 2_000_000 + 1_500_000 * (i % 7) * (i % 3),
+                    up_bps: 300_000 + 100_000 * (i % 5),
+                    at_ms: 0,
+                });
+            }
+        }
+    });
 }
 
 impl Hub {

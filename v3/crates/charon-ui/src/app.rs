@@ -3,7 +3,7 @@
 //!
 //! Until Settings exists: `CHARON_LANG=en|id|zh`, `CHARON_THEME=light`,
 //! `CHARON_PIPE=<name>` (the fake core's is `\\.\pipe\charon-fake`), and for
-//! screenshots `CHARON_SHOT=<file>`, `CHARON_PAGE=servers|..`, `CHARON_SIDEBAR=1`.
+//! screenshots `CHARON_SHOT=<file>` (after `CHARON_SHOT_AT` seconds), `CHARON_PAGE=servers|..`, `CHARON_SIDEBAR=1`.
 
 use crate::client::{Client, Link, Snapshot};
 use crate::home::{Frame, Home};
@@ -11,6 +11,7 @@ use crate::home_view::{Do, HomeView, clock};
 use crate::servers::{self, Servers};
 use crate::shell::{Action, Model, Page, Shell, rect, text};
 use crate::split::{self, Split};
+use crate::telemetry::{self, Telemetry};
 use crate::theme::{Colors, DARK, LIGHT};
 use crate::tr::Lang;
 use crate::ui_state::UiState;
@@ -34,6 +35,7 @@ pub struct App {
     home: Home,
     split: Split,
     servers: Servers,
+    telemetry: Telemetry,
     /// Connect again as soon as the disconnect asked for is done.
     reconnect: bool,
     zone: TimeZone,
@@ -87,6 +89,7 @@ impl App {
             home: Home::new(),
             split: Split::default(),
             servers: Servers::default(),
+            telemetry: Telemetry::default(),
             reconnect: false,
             zone: TimeZone::system(),
             shot: std::env::var("CHARON_SHOT").ok(),
@@ -182,6 +185,17 @@ impl App {
                 }
                 None => {}
             }
+            return;
+        }
+        if self.shell.page == Page::Telemetry && s.link == Link::Ready {
+            let frame = telemetry::Frame {
+                c: self.colors,
+                view: self.view(s, state),
+                edge: glass::edge(self.ambient.time),
+                ms: (tick * 1000.0 / FPS) as u64,
+            };
+            // Diagnostics opens with the Trust pages.
+            let _ = self.telemetry.show(ui, &frame);
             return;
         }
         let p = ui.painter().clone();
@@ -353,7 +367,11 @@ impl eframe::App for App {
         );
 
         if let Some(path) = &self.shot
-            && ctx.input(|i| i.time) > 1.5
+            && ctx.input(|i| i.time)
+                > std::env::var("CHARON_SHOT_AT")
+                    .ok()
+                    .and_then(|s| s.parse().ok())
+                    .unwrap_or(1.5)
         {
             shot_after_frames(&ctx, path.clone());
         }

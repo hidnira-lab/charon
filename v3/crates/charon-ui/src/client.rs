@@ -6,9 +6,9 @@
 
 use charon_core::ipc;
 use charon_core::proto::{
-    Command, Config, ConfigResult, Empty, Envelope, Error, Hello, Notice, Phase, Quota, Status,
-    Subscription, Throughput, Topic, UpdateKind, UpdateState, command::Kind as Cmd,
-    envelope::Payload, event, response,
+    Command, Config, ConfigResult, Empty, Envelope, Error, Hello, LogBatch, LogLevel, LogLine,
+    LogSource, Notice, Phase, Quota, Status, Subscription, Throughput, Topic, UpdateKind,
+    UpdateState, command::Kind as Cmd, envelope::Payload, event, response,
 };
 use charon_service::pipe::Conn;
 use std::collections::{BTreeMap, VecDeque};
@@ -21,6 +21,31 @@ use std::time::{Duration, Instant};
 const PROTOCOL: u32 = 1;
 const RETRY: Duration = Duration::from_secs(1);
 const HISTORY: usize = 300;
+/// Log lines kept per source, the same as the service.
+const LINES: usize = 2000;
+
+/// What the service's two log buffers have said, in memory only.
+#[derive(Clone, Default)]
+pub struct Logs {
+    pub access: VecDeque<LogLine>,
+    pub core: VecDeque<LogLine>,
+    /// Lines that never arrived because the window was too slow.
+    pub access_dropped: u32,
+    pub core_dropped: u32,
+}
+
+impl Logs {
+    fn add(&mut self, batch: LogBatch) {
+        let (lines, dropped) = if batch.source() == LogSource::CharonCore {
+            (&mut self.core, &mut self.core_dropped)
+        } else {
+            (&mut self.access, &mut self.access_dropped)
+        };
+        *dropped += batch.dropped;
+        lines.extend(batch.lines);
+        lines.drain(..lines.len().saturating_sub(LINES));
+    }
+}
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
 pub enum Link {
@@ -48,6 +73,8 @@ pub struct Snapshot {
     /// Down and up in Mbps, one a second, the last five minutes of this session.
     pub history: VecDeque<(f32, f32)>,
     pub quotas: BTreeMap<String, Quota>,
+    /// Shared, so a frame does not copy thousands of lines.
+    pub logs: Arc<Logs>,
     pub core_update: Option<UpdateState>,
     pub app_update: Option<UpdateState>,
     pub config_result: Option<ConfigResult>,
@@ -194,10 +221,17 @@ fn session(shared: &Shared, conn: &Arc<dyn Conn>, wake: &impl Fn()) -> io::Resul
         })
         .expect("spawn client writer thread");
     let _ = tx.send(Cmd::GetConfig(Empty {}));
-    let _ = tx.send(Cmd::Subscribe(Subscription {
-        topics: vec![Topic::Throughput as i32],
-        ..Default::default()
-    }));
+    // One subscription per log buffer; the service replays what it holds.
+    for (topics, source) in [
+        (vec![Topic::Throughput, Topic::Logs], LogSource::CharonCore),
+        (vec![Topic::Logs], LogSource::XrayAccess),
+    ] {
+        let _ = tx.send(Cmd::Subscribe(Subscription {
+            topics: topics.into_iter().map(|t| t as i32).collect(),
+            log_source: source as i32,
+            min_level: LogLevel::Info as i32,
+        }));
+    }
     *lock(&shared.out) = Some(tx.clone());
 
     let mut version = ack.config_version;
@@ -208,6 +242,7 @@ fn session(shared: &Shared, conn: &Arc<dyn Conn>, wake: &impl Fn()) -> io::Resul
         snap.xray_version = ack.xray_version;
         snap.status = ack.status.unwrap_or_default();
         snap.status_at = Some(Instant::now());
+        snap.logs = Arc::default();
     }
     wake();
 
@@ -243,8 +278,9 @@ fn session(shared: &Shared, conn: &Arc<dyn Conn>, wake: &impl Fn()) -> io::Resul
                     snap.quotas.insert(q.server_id.clone(), q);
                 }
                 Some(event::Kind::ConfigResult(r)) => snap.config_result = Some(r),
+                Some(event::Kind::Logs(b)) => Arc::make_mut(&mut snap.logs).add(b),
                 Some(event::Kind::UpdateState(u)) => fold_update(&mut snap, u),
-                // Ping, and log lines that nobody subscribed to yet.
+                // Ping.
                 _ => continue,
             },
             Some(Payload::Response(r)) => match r.kind {
