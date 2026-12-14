@@ -1,26 +1,32 @@
-//! The desktop window: the service client, the chrome and the current page.
-//! Home is done; the other pages show their name until F3 stages 4 and 5.
+//! The desktop window: the service client, the chrome, the current page and
+//! the window's own settings.
 //!
-//! Until Settings exists: `CHARON_LANG=en|id|zh`, `CHARON_THEME=light`,
-//! `CHARON_PIPE=<name>` (the fake core's is `\\.\pipe\charon-fake`), and for
-//! screenshots `CHARON_SHOT=<file>` (after `CHARON_SHOT_AT` seconds), `CHARON_PAGE=servers|..`, `CHARON_SIDEBAR=1`.
+//! For tests by eye: `CHARON_PIPE=<name>` (the fake core's is
+//! `\\.\pipe\charon-fake`), `CHARON_LANG=en|id|zh`, `CHARON_THEME=light`, and for
+//! screenshots `CHARON_SHOT=<file>` (after `CHARON_SHOT_AT` seconds),
+//! `CHARON_PAGE=servers|..`, `CHARON_SIDEBAR=1`.
 
 use crate::client::{Client, Link, Snapshot};
 use crate::home::{Frame, Home};
 use crate::home_view::{Do, HomeView, clock};
+use crate::prefs::{Prefs, ThemeChoice};
 use crate::servers::{self, Servers};
+use crate::settings::{self, LocationStatus, Machine, Settings};
 use crate::shell::{Action, Model, Page, Shell, rect, text};
 use crate::split::{self, Split};
 use crate::telemetry::{self, Telemetry};
 use crate::theme::{Colors, DARK, LIGHT};
 use crate::tr::Lang;
 use crate::ui_state::UiState;
-use crate::{fonts, glass, shot_after_frames};
-use charon_core::proto::{Config, Empty, Phase, ServerRef, command::Kind as Cmd};
+use crate::{fonts, glass, shot_after_frames, system};
+use charon_core::proto::{
+    Config, Empty, Phase, ServerRef, Settings as Rules, command::Kind as Cmd,
+};
 use charon_service::pipe::{Conn, win};
 use eframe::egui::{self, Align2, FontId, Stroke, StrokeKind, pos2};
 use jiff::tz::TimeZone;
 use std::sync::Arc;
+use std::sync::mpsc::Receiver;
 use std::time::Duration;
 
 /// The one animation clock: 8 frames a second, the pace of the pixel art.
@@ -36,6 +42,13 @@ pub struct App {
     split: Split,
     servers: Servers,
     telemetry: Telemetry,
+    settings: Settings,
+    prefs: Prefs,
+    machine: Machine,
+    /// The theme last told to egui.
+    theme: Option<ThemeChoice>,
+    locating: Option<Receiver<system::Located>>,
+    restart: Option<Receiver<()>>,
     /// Connect again as soon as the disconnect asked for is done.
     reconnect: bool,
     zone: TimeZone,
@@ -51,16 +64,23 @@ impl App {
         fonts::install(&cc.egui_ctx);
         round_corners(cc);
         let env = |name: &str| std::env::var(name).unwrap_or_default();
-        let colors = if env("CHARON_THEME") == "light" {
-            &LIGHT
-        } else {
-            &DARK
+        let mut prefs = Prefs::load();
+        if env("CHARON_THEME") == "light" {
+            prefs.theme = ThemeChoice::Light;
+        }
+        // The first frame puts the theme of the settings in place.
+        let colors = &DARK;
+        // A fake core or a screenshot run does not ask Windows where it is.
+        let real = env("CHARON_PIPE").is_empty() && env("CHARON_SHOT").is_empty();
+        let machine = Machine {
+            at_sign_in: system::starts_at_sign_in(),
+            system_language: system::system_language(),
+            ..Machine::default()
         };
-        cc.egui_ctx.set_theme(if colors.light {
-            egui::Theme::Light
-        } else {
-            egui::Theme::Dark
-        });
+        let lang = match env("CHARON_LANG") {
+            code if code.is_empty() => system::language(prefs.language),
+            code => Lang::from_code(&code),
+        };
         let pipe = match env("CHARON_PIPE") {
             p if p.is_empty() => win::DEFAULT_PIPE_NAME.into(),
             p => p,
@@ -77,23 +97,114 @@ impl App {
             "settings" => Page::Settings,
             _ => Page::Home,
         };
-        Self {
+        let mut home = Home::new();
+        home.prefs = prefs.clone();
+        let mut app = Self {
             client,
-            lang: Lang::from_code(&env("CHARON_LANG")),
+            lang,
             colors,
             ambient: glass::Ambient::new(&cc.egui_ctx, now_time(), colors.light),
             shell: Shell {
                 page,
                 open: env("CHARON_SIDEBAR") == "1",
             },
-            home: Home::new(),
+            home,
             split: Split::default(),
             servers: Servers::default(),
             telemetry: Telemetry::default(),
+            settings: Settings::default(),
+            prefs,
+            machine,
+            theme: None,
+            locating: None,
+            restart: None,
             reconnect: false,
             zone: TimeZone::system(),
             shot: std::env::var("CHARON_SHOT").ok(),
+        };
+        if real && app.prefs.detect_city {
+            app.locate(&cc.egui_ctx);
         }
+        app
+    }
+
+    fn locate(&mut self, ctx: &egui::Context) {
+        let ctx = ctx.clone();
+        self.machine.location = LocationStatus::Looking;
+        self.locating = Some(system::locate(move || ctx.request_repaint()));
+    }
+
+    /// Takes in what Windows and the settings have changed since the last frame.
+    fn sync(&mut self, ctx: &egui::Context) {
+        if self.theme != Some(self.prefs.theme) {
+            self.theme = Some(self.prefs.theme);
+            ctx.set_theme(match self.prefs.theme {
+                ThemeChoice::System => egui::ThemePreference::System,
+                ThemeChoice::Dark => egui::ThemePreference::Dark,
+                ThemeChoice::Light => egui::ThemePreference::Light,
+            });
+        }
+        let light = ctx.theme() == egui::Theme::Light;
+        if light != self.colors.light {
+            self.colors = if light { &LIGHT } else { &DARK };
+            self.ambient = glass::Ambient::new(ctx, now_time(), light);
+        }
+        self.machine.system_dark = !light;
+        if let Some(found) = self.locating.as_ref().and_then(|r| r.try_recv().ok()) {
+            self.locating = None;
+            self.machine.location = match found {
+                Ok((city, country)) => {
+                    let mut next = self.prefs.clone();
+                    next.city = city;
+                    next.country_code = country;
+                    self.keep(ctx, next);
+                    LocationStatus::Found
+                }
+                Err(system::Position::Denied) => LocationStatus::Denied,
+                Err(_) => LocationStatus::Unavailable,
+            };
+        }
+        if self.restart.as_ref().is_some_and(|r| r.try_recv().is_ok()) {
+            self.restart = None;
+        }
+        self.machine.restarting = self.restart.is_some();
+    }
+
+    /// Saves changed settings and applies them.
+    fn keep(&mut self, ctx: &egui::Context, next: Prefs) {
+        let detect = next.detect_city && !self.prefs.detect_city;
+        if next.language != self.prefs.language {
+            self.lang = system::language(next.language);
+        }
+        next.save();
+        self.home.prefs = next.clone();
+        self.prefs = next;
+        if detect {
+            self.locate(ctx);
+        } else if !self.prefs.detect_city {
+            self.locating = None;
+        }
+    }
+
+    /// Back to a fresh start: the service's settings and servers, then the window's.
+    fn erase(&mut self, s: &Snapshot) {
+        if s.status.phase() != Phase::Idle {
+            self.client.send(Cmd::Disconnect(Empty {}));
+        }
+        let fresh = Config {
+            version: s.config.version,
+            settings: Some(Rules {
+                auto_reconnect: true,
+                allow_local_network: true,
+                ..Rules::default()
+            }),
+            ..Config::default()
+        };
+        self.save(s, fresh);
+        self.prefs.erase();
+        self.home.prefs = self.prefs.clone();
+        self.settings = Settings::default();
+        self.lang = system::language(self.prefs.language);
     }
 
     /// Breathing light behind everything. Nothing moves while the window is
@@ -111,9 +222,11 @@ impl App {
                 i.time,
             )
         });
-        let tick = (now * FPS).floor();
+        let still = self.prefs.reduce_effects;
+        let fps = if still { 1.0 } else { FPS };
+        let tick = (now * fps).floor();
         if focused && !minimized {
-            let next = (tick + 1.0) / FPS - now;
+            let next = (tick + 1.0) / fps - now;
             ctx.request_repaint_after(Duration::from_secs_f64(next.max(0.001)));
         }
         let screen = rect(0.0, 0.0, glass::CANVAS.x, glass::CANVAS.y);
@@ -123,9 +236,9 @@ impl App {
             egui::emath::RectTransform::identity(screen),
             &[],
             false,
-            glass::breath(Some(tick / FPS)),
+            glass::breath((!still).then_some(tick / FPS)),
         );
-        tick
+        if still { 0.0 } else { tick }
     }
 
     fn view<'a>(&self, s: &'a Snapshot, state: UiState) -> HomeView<'a> {
@@ -196,6 +309,34 @@ impl App {
             };
             // Diagnostics opens with the Trust pages.
             let _ = self.telemetry.show(ui, &frame);
+            return;
+        }
+        if self.shell.page == Page::Settings && s.link == Link::Ready {
+            let frame = settings::Frame {
+                c: self.colors,
+                view: self.view(s, state),
+                edge: glass::edge(self.ambient.time),
+                prefs: &self.prefs,
+                machine: self.machine,
+            };
+            let ctx = ui.ctx().clone();
+            match self.settings.show(ui, &frame) {
+                Some(settings::Act::Save(config)) => self.save(s, *config),
+                Some(settings::Act::Prefs(prefs)) => self.keep(&ctx, *prefs),
+                Some(settings::Act::LaunchAtStartup(on)) => {
+                    if system::set_start_at_sign_in(on) {
+                        self.machine.at_sign_in = on;
+                    }
+                }
+                Some(settings::Act::RestartService) => {
+                    let wake = move || ctx.request_repaint();
+                    self.restart = Some(system::restart_service(wake));
+                }
+                Some(settings::Act::Erase) => self.erase(s),
+                Some(settings::Act::Url(url)) => system::open_url(&url),
+                // The pages behind these open with Updates and Trust.
+                Some(settings::Act::Open(_)) | None => {}
+            }
             return;
         }
         let p = ui.painter().clone();
@@ -335,6 +476,7 @@ fn round_corners(cc: &eframe::CreationContext<'_>) {
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        self.sync(&ctx);
         // Toasts come with the tray (stage 6); until then notices are dropped.
         self.client.take_notices();
         let snapshot = self.client.snapshot();

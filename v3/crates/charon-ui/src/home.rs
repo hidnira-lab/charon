@@ -40,7 +40,7 @@ pub struct Frame<'a> {
 
 #[derive(Default)]
 pub struct Home {
-    prefs: Prefs,
+    pub(crate) prefs: Prefs,
     scene: Option<(Time, Vec<Cell>)>,
     confirm_release: bool,
 }
@@ -441,7 +441,7 @@ impl Home {
     }
 }
 
-fn greet(l: Lang, time: Time, name: &str) -> String {
+pub(crate) fn greet(l: Lang, time: Time, name: &str) -> String {
     let named = !name.trim().is_empty();
     match (time, named) {
         (Time::Morning, true) => l.home_greet_morning(name),

@@ -13,6 +13,8 @@ use android_activity::AndroidApp;
 
 #[cfg(windows)]
 mod app;
+#[cfg(windows)]
+mod city;
 pub mod client;
 pub mod config_edit;
 pub mod dial;
@@ -33,9 +35,12 @@ mod screen_tests;
 pub mod server_dialogs;
 pub mod server_form;
 pub mod servers;
+pub mod settings;
 pub mod shell;
 pub mod split;
 pub mod split_view;
+#[cfg(windows)]
+mod system;
 pub mod telemetry;
 pub mod telemetry_view;
 pub mod theme;

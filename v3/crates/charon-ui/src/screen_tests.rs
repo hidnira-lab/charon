@@ -4,7 +4,9 @@
 use crate::client::{Link, Logs, Snapshot};
 use crate::config_edit;
 use crate::home_view::HomeView;
+use crate::prefs::{Prefs, ThemeChoice};
 use crate::servers::{self, Servers};
+use crate::settings::{self, Machine, Settings};
 use crate::split::{self, Split};
 use crate::telemetry::{self, Telemetry};
 use crate::theme::DARK;
@@ -314,4 +316,76 @@ fn copy_takes_the_lines_of_the_open_log() {
     w.settle();
     w.click(Lang::En.telemetry_copy_btn());
     assert_eq!(w.copied, "one\ntwo");
+}
+
+/// The screen, what it was told about itself, and how often Erase was confirmed.
+fn settings_window() -> Window<(Settings, Prefs), settings::Act> {
+    let show = |s: &mut (Settings, Prefs), ui: &mut egui::Ui, snapshot: &Snapshot| {
+        let frame = settings::Frame {
+            c: &DARK,
+            view: HomeView {
+                lang: Lang::En,
+                snapshot,
+                state: UiState::Disconnected,
+                now_ms: 0,
+                zone: jiff::tz::TimeZone::UTC,
+            },
+            edge: Color32::GRAY,
+            prefs: &s.1,
+            machine: Machine::default(),
+        };
+        let act = s.0.show(ui, &frame);
+        if let Some(settings::Act::Prefs(next)) = &act {
+            s.1 = (**next).clone();
+        }
+        act
+    };
+    let mut prefs = Prefs::default();
+    prefs.detect_city = false;
+    Window::new((Settings::default(), prefs), show, config())
+}
+
+#[test]
+fn a_failsafe_switch_saves_the_config() {
+    let mut w = settings_window();
+    let name = Lang::En.settings_kill_switch_title();
+    let Some(settings::Act::Save(next)) = w.click(name) else {
+        panic!("nothing saved");
+    };
+    assert!(next.settings.unwrap().kill_switch);
+}
+
+#[test]
+fn a_custom_resolver_is_saved_once_it_is_an_address() {
+    let mut w = settings_window();
+    assert!(w.click(Lang::En.settings_dns_custom()).is_none());
+    let field = Lang::En.settings_dns_field_label();
+    w.settle();
+    w.click(field);
+    assert!(w.frame(vec![Event::Text("192.0.2".into())]).is_none());
+    let Some(settings::Act::Save(next)) = w.frame(vec![Event::Text(".53".into())]) else {
+        panic!("nothing saved");
+    };
+    assert_eq!(next.settings.unwrap().custom_dns, "192.0.2.53");
+}
+
+#[test]
+fn the_name_on_home_is_kept() {
+    let mut w = settings_window();
+    w.click(Lang::En.settings_greeting_name_label());
+    let Some(settings::Act::Prefs(next)) = w.frame(vec![Event::Text("Sam".into())]) else {
+        panic!("nothing kept");
+    };
+    assert_eq!(next.greeting_name, "Sam");
+    assert_eq!(next.theme, ThemeChoice::System);
+}
+
+#[test]
+fn about_rows_open_their_page() {
+    let mut w = settings_window();
+    let act = w.click(Lang::En.settings_about_privacy());
+    assert!(matches!(
+        act,
+        Some(settings::Act::Open(settings::SubPage::Privacy))
+    ));
 }

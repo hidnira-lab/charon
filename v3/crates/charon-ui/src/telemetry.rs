@@ -3,6 +3,7 @@
 //! is decided in [`crate::telemetry_view`].
 
 use crate::client::Logs;
+use crate::form::segments;
 use crate::home::quota_colors;
 use crate::home_view::{HomeView, QuotaTone};
 use crate::paint::{self, bold, label, line, mono, sans, semibold, wrapped};
@@ -117,7 +118,8 @@ impl Telemetry {
 
         let tabs = [l.telemetry_view_chart(), l.telemetry_view_table()];
         let track = rect(554.0, 127.0, 128.0, 34.0);
-        let picked = segments(ui, c, track, 60.0, tabs, usize::from(self.table), "view");
+        let chosen = usize::from(self.table);
+        let picked = segments(ui, c, track, &tabs, &[], chosen, None, "view");
         if let Some(i) = picked {
             self.table = i == 1;
         }
@@ -179,7 +181,8 @@ impl Telemetry {
             .fold(0.0, f32::max)
             + 6.0;
         let track = rect(shown.right() + 10.0, 490.0, 2.0 * width + 8.0, 30.0);
-        if let Some(i) = segments(ui, c, track, width, tabs, usize::from(self.core), "source") {
+        let chosen = usize::from(self.core);
+        if let Some(i) = segments(ui, c, track, &tabs, &[], chosen, None, "source") {
             self.core = i == 1;
         }
 
@@ -434,41 +437,6 @@ fn log_row(
     let shown = text(p, at, end, status, mono(11.0), ink, 0.0);
     let room = shown.left() - 10.0 - (x + 276.0);
     line(p, x + 276.0, y, a.to, bold(11.0), c.text, room);
-}
-
-/// A segmented control: the picked part is filled with the text colour.
-fn segments(
-    ui: &Ui,
-    c: &Colors,
-    track: Rect,
-    width: f32,
-    labels: [&str; 2],
-    picked: usize,
-    id: &str,
-) -> Option<usize> {
-    let p = ui.painter();
-    p.rect_filled(track, 10.0, c.surface2);
-    let mut pressed = None;
-    for (i, name) in labels.into_iter().enumerate() {
-        let x = track.left() + 3.0 + i as f32 * (width + 2.0);
-        let r = rect(x, track.top() + 3.0, width, track.height() - 6.0);
-        let response = area(ui, r, (id, i), name);
-        let ink = if i == picked {
-            p.rect_filled(r, 7.0, c.text);
-            c.bg
-        } else if response.hovered() {
-            c.text
-        } else {
-            c.text2
-        };
-        let size = if track.height() > 30.0 { 10.0 } else { 9.0 };
-        let at = r.center();
-        text(p, at, Align2::CENTER_CENTER, name, bold(size), ink, 0.6);
-        if response.clicked() {
-            pressed = Some(i);
-        }
-    }
-    pressed
 }
 
 /// RAW and Copy: a small outlined pill.

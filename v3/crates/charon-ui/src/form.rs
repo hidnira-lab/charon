@@ -216,6 +216,60 @@ pub fn switch(ui: &Ui, c: &Colors, r: Rect, label: &str, on: bool) -> bool {
     response.clicked()
 }
 
+/// A segmented control: the picked part is filled with the text colour. `off`
+/// is a part that cannot be picked. Icons may be fewer than labels, or none.
+#[allow(clippy::too_many_arguments)]
+pub fn segments(
+    ui: &Ui,
+    c: &Colors,
+    track: Rect,
+    labels: &[&str],
+    icons: &[&str],
+    picked: usize,
+    off: Option<usize>,
+    id: &str,
+) -> Option<usize> {
+    let p = ui.painter();
+    p.rect_filled(track, 10.0, c.surface2);
+    let n = labels.len() as f32;
+    let width = (track.width() - 6.0 - 2.0 * (n - 1.0)) / n;
+    let size = if track.height() > 30.0 { 10.0 } else { 9.0 };
+    let mut pressed = None;
+    for (i, name) in labels.iter().enumerate() {
+        let x = track.left() + 3.0 + i as f32 * (width + 2.0);
+        let r = rect(x, track.top() + 3.0, width, track.height() - 6.0);
+        let dead = off == Some(i);
+        let response = if dead {
+            off_button(ui, r, (id, i), name)
+        } else {
+            area(ui, r, (id, i), name)
+        };
+        let ink = if i == picked {
+            p.rect_filled(r, 7.0, c.text);
+            c.bg
+        } else if dead {
+            c.text2.gamma_multiply(0.45)
+        } else if response.hovered() {
+            c.text
+        } else {
+            c.text2
+        };
+        let words = paint::pill_width(p, name, bold(size), 0.0) + name.chars().count() as f32 * 0.6;
+        let lead = if icons.get(i).is_some() { 20.0 } else { 0.0 };
+        let left = r.center().x - (words + lead) / 2.0;
+        if let Some(icon) = icons.get(i) {
+            let at = rect(left, r.center().y - 7.0, 14.0, 14.0);
+            pixel::icon(p, at, icon, ink);
+        }
+        let at = pos2(left + lead, r.center().y);
+        text(p, at, Align2::LEFT_CENTER, name, bold(size), ink, 0.6);
+        if response.clicked() && !dead {
+            pressed = Some(i);
+        }
+    }
+    pressed
+}
+
 /// A paragraph that wraps at the width of its column.
 pub fn words(ui: &mut Ui, s: &str, font: FontId, color: Color32) -> Response {
     ui.add(egui::Label::new(RichText::new(s).font(font).color(color)).wrap())

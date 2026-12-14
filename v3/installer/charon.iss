@@ -55,6 +55,8 @@ Name: "{autoprograms}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"
 [Registry]
 Root: HKCU; Subkey: "Software\Classes\charon"; Flags: dontcreatekey uninsdeletekey
 Root: HKCU; Subkey: "Software\Classes\AppUserModelId\Charon.Desktop"; Flags: dontcreatekey uninsdeletekey
+; Settings, "Launch at startup": the window writes this value, the uninstaller removes it.
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: none; ValueName: "Charon"; Flags: dontcreatekey uninsdeletevalue
 
 [Run]
 Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\install.ps1"" -SourceDir ""{app}"" -ProgramDir ""{app}"""; StatusMsg: "Installing the Charon service and protection filters..."; Flags: runhidden waituntilterminated
