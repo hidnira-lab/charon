@@ -76,6 +76,8 @@ pub struct Model {
 pub struct Shell {
     pub page: Page,
     pub open: bool,
+    /// A tab was pressed since this was last cleared.
+    pub tabbed: bool,
 }
 
 pub fn rect(x: f32, y: f32, w: f32, h: f32) -> Rect {
@@ -338,6 +340,7 @@ impl Shell {
             pixel::icon(&p, rect(25.0, y + 10.0, 24.0, 24.0), page.icon(), ink);
             if response.on_hover_text(page.title(lang)).clicked() {
                 self.page = page;
+                self.tabbed = true;
             }
         }
 
@@ -512,6 +515,7 @@ impl Shell {
             }
             if response.clicked() {
                 self.page = page;
+                self.tabbed = true;
                 self.open = false;
             }
         }

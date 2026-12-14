@@ -4,6 +4,7 @@
 use crate::prefs::Language;
 use crate::tr::Lang;
 use std::os::windows::process::CommandExt;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::mpsc::{Receiver, channel};
 use std::thread;
@@ -191,6 +192,129 @@ pub fn locate(wake: impl Fn() + Send + 'static) -> Receiver<Located> {
     rx
 }
 
+/// "microsoft windows [version 10.0.26100.1]".
+pub fn os_name() -> String {
+    let out = quiet("cmd.exe")
+        .args(["/c", "ver"])
+        .stdout(Stdio::piped())
+        .output();
+    let name = out.map(|o| String::from_utf8_lossy(&o.stdout).trim().to_lowercase());
+    name.ok()
+        .filter(|n| !n.is_empty())
+        .unwrap_or_else(|| "windows".into())
+}
+
+/// The file picker of Windows, read through .NET so no new dependency is needed.
+const CHOOSE: &str = r"
+Add-Type -AssemblyName System.Windows.Forms
+[Console]::OutputEncoding = [Text.Encoding]::UTF8
+$owner = New-Object System.Windows.Forms.Form -Property @{ TopMost = $true }
+$d = New-Object System.Windows.Forms.OpenFileDialog
+$d.Filter = 'Charon update (*.charonup)|*.charonup'
+if ($d.ShowDialog($owner) -eq 'OK') { $d.FileName }
+";
+
+pub enum Chosen {
+    Nothing,
+    /// Unreadable or far too big.
+    Unusable,
+    File(Vec<u8>),
+}
+
+fn read_bundle(path: &Path) -> Chosen {
+    let limit = charon_service::updater::MAX_UPLOAD_SIZE as u64;
+    let fits = std::fs::metadata(path).is_ok_and(|m| m.len() <= limit);
+    match std::fs::read(path) {
+        Ok(data) if fits && !data.is_empty() => Chosen::File(data),
+        _ => Chosen::Unusable,
+    }
+}
+
+/// Lets the user pick an update file and reads it.
+pub fn choose_file(wake: impl Fn() + Send + 'static) -> Receiver<Chosen> {
+    let (done, rx) = channel();
+    thread::spawn(move || {
+        let out = quiet("powershell.exe")
+            .args(["-NoProfile", "-NonInteractive", "-Sta", "-Command", CHOOSE])
+            .stdout(Stdio::piped())
+            .output();
+        let path = out.map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned());
+        let chosen = match path {
+            Ok(p) if !p.is_empty() => read_bundle(Path::new(p.trim_start_matches('\u{feff}'))),
+            _ => Chosen::Nothing,
+        };
+        let _ = done.send(chosen);
+        wake();
+    });
+    rx
+}
+
+/// Only an `.exe` directly inside the service's staging folder may be run.
+pub fn is_staged_installer(path: &str, staging: &Path) -> bool {
+    let p = Path::new(path);
+    let (Some(folder), Some(name)) = (p.parent(), p.file_name().and_then(|n| n.to_str())) else {
+        return false;
+    };
+    let same = |a: &Path, b: &Path| {
+        a.to_string_lossy()
+            .eq_ignore_ascii_case(&b.to_string_lossy())
+    };
+    same(folder, staging)
+        && name.to_ascii_lowercase().ends_with(".exe")
+        && !name.contains(|c: char| c.is_control() || "<>:\"|?*".contains(c))
+}
+
+pub fn staging_dir() -> PathBuf {
+    let data = std::env::var_os("ProgramData").unwrap_or_else(|| r"C:\ProgramData".into());
+    PathBuf::from(data).join("Charon").join("staging")
+}
+
+/// The path goes in through the environment, so no quoting can change it.
+const INSTALL: &str = r"
+try {
+  $p = Start-Process -FilePath $env:CHARON_INSTALLER -ArgumentList '/SILENT' -Verb RunAs -PassThru
+  $p.WaitForExit()
+  if ($p.ExitCode -eq 0) { 'done' } else { 'failed' }
+} catch {
+  $e = $_.Exception
+  while ($e -and $e.NativeErrorCode -ne 1223) { $e = $e.InnerException }
+  if ($e) { 'declined' } else { 'failed' }
+}
+";
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Installed {
+    Done,
+    /// The permission question was answered with no.
+    Declined,
+    Failed,
+}
+
+/// Runs the installer the service staged and verified.
+pub fn install(path: String, wake: impl Fn() + Send + 'static) -> Receiver<Installed> {
+    let (done, rx) = channel();
+    thread::spawn(move || {
+        let out = is_staged_installer(&path, &staging_dir()).then(|| {
+            quiet("powershell.exe")
+                .args(["-NoProfile", "-NonInteractive", "-Command", INSTALL])
+                .env("CHARON_INSTALLER", &path)
+                .stdout(Stdio::piped())
+                .output()
+        });
+        let words = match out {
+            Some(Ok(o)) => String::from_utf8_lossy(&o.stdout).trim().to_owned(),
+            _ => String::new(),
+        };
+        let _ = done.send(match words.as_str() {
+            "done" => Installed::Done,
+            "declined" => Installed::Declined,
+            _ => Installed::Failed,
+        });
+        wake();
+    });
+    rx
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -201,5 +325,23 @@ mod tests {
         assert_eq!(parse_position("denied"), Position::Denied);
         assert_eq!(parse_position("found 91 0"), Position::Unavailable);
         assert_eq!(parse_position(""), Position::Unavailable);
+    }
+
+    #[test]
+    fn runs_only_what_the_service_staged() {
+        let staging = Path::new(r"C:\ProgramData\Charon\staging");
+        let ok = |p| is_staged_installer(p, staging);
+        assert!(ok(r"c:\programdata\charon\staging\Setup-1.2.3.exe"));
+        for bad in [
+            r"C:\ProgramData\Charon\staging\sub\Setup.exe",
+            r"C:\ProgramData\Charon\staging\..\Setup.exe",
+            r"C:\ProgramData\Charon\Setup.exe",
+            r"C:\ProgramData\Charon\staging\Setup.bat",
+            r"C:\ProgramData\Charon\staging\a.txt:b.exe",
+            r"C:\ProgramData\Charon\staging\Setup.exe.",
+            "",
+        ] {
+            assert!(!ok(bad), "{bad}");
+        }
     }
 }

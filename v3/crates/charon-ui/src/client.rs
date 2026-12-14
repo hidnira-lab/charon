@@ -8,7 +8,7 @@ use charon_core::ipc;
 use charon_core::proto::{
     Command, Config, ConfigResult, Empty, Envelope, Error, Hello, LogBatch, LogLevel, LogLine,
     LogSource, Notice, Phase, Quota, Status, Subscription, Throughput, Topic, UpdateKind,
-    UpdateState, command::Kind as Cmd, envelope::Payload, event, response,
+    UpdateStage, UpdateState, command::Kind as Cmd, envelope::Payload, event, response,
 };
 use charon_service::pipe::Conn;
 use std::collections::{BTreeMap, VecDeque};
@@ -21,6 +21,7 @@ use std::time::{Duration, Instant};
 const PROTOCOL: u32 = 1;
 const RETRY: Duration = Duration::from_secs(1);
 const HISTORY: usize = 300;
+const EVENTS: usize = 500;
 /// Log lines kept per source, the same as the service.
 const LINES: usize = 2000;
 
@@ -82,6 +83,10 @@ pub struct Snapshot {
     pub notices: Vec<Notice>,
     /// The last command the service refused.
     pub error: Option<Error>,
+    /// State changes seen by this window, on the service's clock.
+    pub events: VecDeque<(i64, Phase, Phase)>,
+    /// How many update commands the service has answered.
+    pub answers: u32,
 }
 
 #[derive(Default)]
@@ -145,11 +150,20 @@ impl Client {
             Cmd::SetConfig(c) => Some(c.clone()),
             _ => None,
         };
+        // A new update command: what the last one said no longer counts.
+        let update = match &cmd {
+            Cmd::CheckUpdate(_) | Cmd::ApplyUpdate(_) | Cmd::RollbackCore(_) => Some(None),
+            Cmd::UpdateFileChunk(c) if c.offset == 0 => Some(Some(c.kind())),
+            _ => None,
+        };
         let sent = lock(&self.0.out)
             .as_ref()
             .is_some_and(|tx| tx.send(cmd).is_ok());
         if sent && let Some(config) = config {
             lock(&self.0.snapshot).config = config;
+        }
+        if sent {
+            forget_update(&mut lock(&self.0.snapshot), update);
         }
         sent
     }
@@ -252,6 +266,13 @@ fn session(shared: &Shared, conn: &Arc<dyn Conn>, wake: &impl Fn()) -> io::Resul
         match env.payload {
             Some(Payload::Event(e)) => match e.kind {
                 Some(event::Kind::StatusChanged(s)) => {
+                    let from = snap.status.phase();
+                    if from != Phase::Unspecified && from != s.phase() {
+                        if snap.events.len() == EVENTS {
+                            snap.events.pop_front();
+                        }
+                        snap.events.push_back((s.service_now_ms, from, s.phase()));
+                    }
                     // A session's graph ends with the session.
                     if s.phase() == Phase::Idle {
                         snap.history.clear();
@@ -287,15 +308,41 @@ fn session(shared: &Shared, conn: &Arc<dyn Conn>, wake: &impl Fn()) -> io::Resul
                 Some(response::Kind::Config(c)) => snap.config = c,
                 Some(response::Kind::Error(e)) => {
                     let _ = tx.send(Cmd::GetConfig(Empty {}));
+                    snap.answers += u32::from(e.message_key.starts_with("error.update."));
                     snap.error = Some(e);
                 }
-                Some(response::Kind::UpdateState(u)) => fold_update(&mut snap, u),
+                Some(response::Kind::UpdateState(u)) => {
+                    snap.answers += 1;
+                    fold_update(&mut snap, u);
+                }
                 _ => continue,
             },
             _ => continue,
         }
         drop(snap);
         wake();
+    }
+}
+
+/// `file` is the kind a new upload is for: its old state would pass for the
+/// verdict on the new file.
+fn forget_update(snap: &mut Snapshot, update: Option<Option<UpdateKind>>) {
+    let Some(file) = update else { return };
+    snap.error = None;
+    match file {
+        Some(UpdateKind::Core) => snap.core_update = None,
+        Some(UpdateKind::App) => snap.app_update = None,
+        _ => {}
+    }
+}
+
+/// The window ran the installer itself, so it says how that went.
+impl Client {
+    pub fn set_app_stage(&self, stage: UpdateStage, failure_key: &str) {
+        if let Some(app) = &mut lock(&self.0.snapshot).app_update {
+            app.stage = stage as i32;
+            app.failure_key = failure_key.into();
+        }
     }
 }
 

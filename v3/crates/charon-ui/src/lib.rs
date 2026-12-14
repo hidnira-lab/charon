@@ -47,7 +47,10 @@ pub mod theme;
 pub mod tr;
 #[cfg(windows)]
 mod tray;
+pub mod trust;
 pub mod ui_state;
+pub mod updates;
+pub mod updates_view;
 #[cfg(target_os = "android")]
 mod vpn;
 

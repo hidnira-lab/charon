@@ -11,16 +11,19 @@ use crate::home::{Frame, Home};
 use crate::home_view::{Do, HomeView, clock};
 use crate::prefs::{Prefs, ThemeChoice};
 use crate::servers::{self, Servers};
-use crate::settings::{self, LocationStatus, Machine, Settings};
+use crate::settings::{self, LocationStatus, Machine, Settings, SubPage};
 use crate::shell::{Action, Model, Page, Shell, rect, text};
 use crate::split::{self, Split};
 use crate::telemetry::{self, Telemetry};
 use crate::theme::{Colors, DARK, LIGHT};
 use crate::tr::Lang;
 use crate::ui_state::UiState;
-use crate::{fonts, glass, shot_after_frames, system};
+use crate::updates::{self, Updates};
+use crate::updates_view::{self, Sent};
+use crate::{fonts, glass, paint, shot_after_frames, system, trust};
 use charon_core::proto::{
-    Config, Empty, Phase, ServerRef, Settings as Rules, command::Kind as Cmd,
+    ApplyUpdate, ApplyWhen, Config, Empty, Phase, ServerRef, Settings as Rules, UpdateKind,
+    UpdateStage, command::Kind as Cmd,
 };
 use charon_service::pipe::{Conn, win};
 use eframe::egui::{self, Align2, FontId, Stroke, StrokeKind, pos2};
@@ -30,6 +33,7 @@ use std::sync::mpsc::Receiver;
 use std::time::Duration;
 
 /// The one animation clock: 8 frames a second, the pace of the pixel art.
+const RELEASES: &str = "https://github.com/hidnira-lab/charon/releases";
 const FPS: f64 = 8.0;
 
 pub struct App {
@@ -49,6 +53,19 @@ pub struct App {
     theme: Option<ThemeChoice>,
     locating: Option<Receiver<system::Located>>,
     restart: Option<Receiver<()>>,
+    /// The page lying over Settings or Telemetry.
+    sub: Option<SubPage>,
+    updates: Updates,
+    /// The parts of the diagnostics report that are ticked.
+    parts: [bool; 7],
+    licence: Option<usize>,
+    os: Option<String>,
+    /// Until when "Copied" shows.
+    copied_until: f64,
+    choosing: Option<Receiver<system::Chosen>>,
+    installing: Option<Receiver<system::Installed>>,
+    /// "Install" was pressed and the service has not handed over the file yet.
+    install_wanted: bool,
     /// Connect again as soon as the disconnect asked for is done.
     reconnect: bool,
     zone: TimeZone,
@@ -107,6 +124,7 @@ impl App {
             shell: Shell {
                 page,
                 open: env("CHARON_SIDEBAR") == "1",
+                tabbed: false,
             },
             home,
             split: Split::default(),
@@ -118,6 +136,21 @@ impl App {
             theme: None,
             locating: None,
             restart: None,
+            sub: match std::env::var("CHARON_PAGE").as_deref() {
+                Ok("updates") => Some(SubPage::Updates),
+                Ok("privacy") => Some(SubPage::Privacy),
+                Ok("licences") => Some(SubPage::Licences),
+                Ok("diagnostics") => Some(SubPage::Diagnostics),
+                _ => None,
+            },
+            updates: Updates::default(),
+            parts: trust::DEFAULT_PARTS,
+            licence: Some(0),
+            os: None,
+            copied_until: 0.0,
+            choosing: None,
+            installing: None,
+            install_wanted: false,
             reconnect: false,
             zone: TimeZone::system(),
             shot: std::env::var("CHARON_SHOT").ok(),
@@ -168,6 +201,115 @@ impl App {
             self.restart = None;
         }
         self.machine.restarting = self.restart.is_some();
+    }
+
+    /// The update file being chosen and the installer being run.
+    fn follow_updates(&mut self, ctx: &egui::Context, s: &Snapshot) {
+        if let Some(chosen) = self.choosing.as_ref().and_then(|r| r.try_recv().ok()) {
+            self.choosing = None;
+            match chosen {
+                system::Chosen::Nothing => {}
+                system::Chosen::Unusable => self.updates.sent = Sent::Unusable,
+                system::Chosen::File(data) => self.upload(&data),
+            }
+        }
+        if self.install_wanted {
+            let app = updates_view::state(s, UpdateKind::App);
+            if app.stage() == UpdateStage::UpdateApplying && !app.staged_installer.is_empty() {
+                self.install_wanted = false;
+                let ctx = ctx.clone();
+                let wake = move || ctx.request_repaint();
+                self.installing = Some(system::install(app.staged_installer, wake));
+            } else if s.error.is_some() {
+                self.install_wanted = false;
+            }
+        }
+        if let Some(end) = self.installing.as_ref().and_then(|r| r.try_recv().ok()) {
+            self.installing = None;
+            let (stage, key) = match end {
+                system::Installed::Done => (UpdateStage::UpdateUpdated, ""),
+                system::Installed::Declined => (UpdateStage::UpdateReady, ""),
+                system::Installed::Failed => {
+                    (UpdateStage::UpdateCannotCheck, "error.update.failed")
+                }
+            };
+            self.client.set_app_stage(stage, key);
+            ctx.request_repaint();
+        }
+    }
+
+    fn upload(&mut self, data: &[u8]) {
+        let Some(kind) = updates_view::bundle_kind(data) else {
+            self.updates.sent = Sent::Unusable;
+            return;
+        };
+        self.updates.sent = Sent::To(kind, data.len() as u64);
+        for cmd in updates_view::chunks(kind, data) {
+            self.client.send(cmd);
+        }
+    }
+
+    fn sub_page(&mut self, ui: &mut egui::Ui, s: &Snapshot, sub: SubPage, tick: f64) {
+        let c = self.colors;
+        let ctx = ui.ctx().clone();
+        let act = match sub {
+            SubPage::Updates if s.link == Link::Ready => return self.updates_page(ui, s, tick),
+            SubPage::Updates => return,
+            SubPage::Privacy => trust::privacy(ui, c, self.lang),
+            SubPage::Licences => trust::licences(ui, c, self.lang, &mut self.licence),
+            SubPage::Diagnostics => {
+                let os = self.os.get_or_insert_with(system::os_name);
+                let facts = trust::Diagnostics {
+                    snapshot: s,
+                    os,
+                    zone: &self.zone,
+                };
+                trust::diagnostics(ui, c, self.lang, &facts, &mut self.parts)
+            }
+        };
+        match act {
+            Some(trust::Act::Back) => self.sub = None,
+            Some(trust::Act::Url(url)) => system::open_url(url),
+            Some(trust::Act::Copied) => {
+                self.sub = None;
+                self.copied_until = ctx.input(|i| i.time) + 2.0;
+            }
+            None => {}
+        }
+    }
+
+    fn updates_page(&mut self, ui: &mut egui::Ui, s: &Snapshot, tick: f64) {
+        let ctx = ui.ctx().clone();
+        let frame = updates::Frame {
+            c: self.colors,
+            lang: self.lang,
+            snapshot: s,
+            edge: glass::edge(self.ambient.time),
+            ms: (tick * 1000.0 / FPS) as u64,
+        };
+        match self.updates.show(ui, &frame) {
+            Some(updates::Act::Back) => self.sub = None,
+            Some(updates::Act::Send(cmd)) => {
+                self.client.send(cmd);
+            }
+            Some(updates::Act::Save(config)) => self.save(s, *config),
+            Some(updates::Act::Install) if self.installing.is_none() => {
+                self.install_wanted = self.client.send(Cmd::ApplyUpdate(ApplyUpdate {
+                    kind: UpdateKind::App as i32,
+                    when: ApplyWhen::ApplyNow as i32,
+                }));
+            }
+            Some(updates::Act::ChooseFile) if self.choosing.is_none() => {
+                let wake = move || ctx.request_repaint();
+                self.choosing = Some(system::choose_file(wake));
+            }
+            Some(updates::Act::Releases) => system::open_url(RELEASES),
+            Some(updates::Act::EditServers) => {
+                self.sub = None;
+                self.shell.page = Page::Servers;
+            }
+            Some(updates::Act::Install | updates::Act::ChooseFile) | None => {}
+        }
     }
 
     /// Saves changed settings and applies them.
@@ -241,6 +383,18 @@ impl App {
         if still { 0.0 } else { tick }
     }
 
+    fn copied_note(&self, ui: &egui::Ui) {
+        let c = self.colors;
+        let words = self.lang.trust_diag_copied();
+        let p = ui.painter();
+        let w = paint::pill_width(p, words, paint::bold(12.0), 18.0);
+        let r = rect(548.0 - w / 2.0, 708.0, w, 36.0);
+        p.rect_filled(r, 18.0, c.text);
+        let anchor = Align2::CENTER_CENTER;
+        let font = paint::bold(12.0);
+        text(p, r.center(), anchor, words, font, c.bg, 0.0);
+    }
+
     fn view<'a>(&self, s: &'a Snapshot, state: UiState) -> HomeView<'a> {
         // The service's clock: the last time it gave, plus the time since.
         let since = s.status_at.map_or(0, |t| t.elapsed().as_millis() as i64);
@@ -254,6 +408,9 @@ impl App {
     }
 
     fn page(&mut self, ui: &mut egui::Ui, s: &Snapshot, state: UiState, tick: f64) {
+        if let Some(sub) = self.sub {
+            return self.sub_page(ui, s, sub, tick);
+        }
         if self.shell.page == Page::Home && s.link == Link::Ready {
             let frame = Frame {
                 c: self.colors,
@@ -307,8 +464,9 @@ impl App {
                 edge: glass::edge(self.ambient.time),
                 ms: (tick * 1000.0 / FPS) as u64,
             };
-            // Diagnostics opens with the Trust pages.
-            let _ = self.telemetry.show(ui, &frame);
+            if let Some(telemetry::Act::Diagnostics) = self.telemetry.show(ui, &frame) {
+                self.sub = Some(SubPage::Diagnostics);
+            }
             return;
         }
         if self.shell.page == Page::Settings && s.link == Link::Ready {
@@ -334,8 +492,8 @@ impl App {
                 }
                 Some(settings::Act::Erase) => self.erase(s),
                 Some(settings::Act::Url(url)) => system::open_url(&url),
-                // The pages behind these open with Updates and Trust.
-                Some(settings::Act::Open(_)) | None => {}
+                Some(settings::Act::Open(sub)) => self.sub = Some(sub),
+                None => {}
             }
             return;
         }
@@ -480,6 +638,7 @@ impl eframe::App for App {
         // Toasts come with the tray (stage 6); until then notices are dropped.
         self.client.take_notices();
         let snapshot = self.client.snapshot();
+        self.follow_updates(&ctx, &snapshot);
         let model = self.model(&snapshot);
         if self.reconnect && snapshot.status.phase() == Phase::Idle {
             self.reconnect = false;
@@ -488,7 +647,13 @@ impl eframe::App for App {
 
         let tick = self.background(ui);
         self.page(ui, &snapshot, model.state, tick);
+        if ctx.input(|i| i.time) < self.copied_until {
+            self.copied_note(ui);
+        }
         let action = self.shell.ui(ui, self.colors, self.lang, &model);
+        if std::mem::take(&mut self.shell.tabbed) && self.sub.take().is_some() {
+            ctx.request_repaint();
+        }
         // A question covers the chrome too.
         if self.shell.page == Page::Home
             && let Some(act) = self.home.overlay(ui, self.colors, self.lang)

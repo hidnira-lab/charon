@@ -9,8 +9,9 @@
 use charon_core::logbuf::Ring;
 use charon_core::machine::{Effect, Event, Kind, State, step};
 use charon_core::proto::{
-    Command, Config, Empty, Error, ErrorCode, LogLevel, LogSource, Notice, Phase, Response, Status,
-    Throughput, command::Kind as Cmd, response,
+    ApplyWhen, Command, Config, Empty, Error, ErrorCode, LogLevel, LogSource, Notice, Phase,
+    Response, Status, Throughput, UpdateKind, UpdateStage, UpdateState, command::Kind as Cmd,
+    response,
 };
 use charon_core::scenario::{Scenario, Step};
 use charon_service::pipe::{Handler, HelloInfo, Options, Rings, Server};
@@ -194,6 +195,26 @@ impl Handler for Hub {
             Some(Cmd::TryServer(r)) => return self.press(Kind::TrySrv, &r.server_id),
             Some(Cmd::Release(_)) => Kind::Release,
             Some(Cmd::RetryNow(_)) => Kind::RetryNow,
+            Some(Cmd::CheckUpdate(_)) => return update(UpdateKind::Core, UpdateStage::UpdateReady),
+            Some(Cmd::ApplyUpdate(a)) => {
+                let stage = if a.when() == ApplyWhen::Disconnected {
+                    UpdateStage::UpdateQueued
+                } else {
+                    UpdateStage::UpdateUpdated
+                };
+                return update(a.kind(), stage);
+            }
+            Some(Cmd::RollbackCore(_)) => {
+                return update(UpdateKind::Core, UpdateStage::UpdateRolledBack);
+            }
+            Some(Cmd::UpdateFileChunk(c)) => {
+                let stage = if c.last {
+                    UpdateStage::UpdateReady
+                } else {
+                    UpdateStage::UpdateDownloading
+                };
+                return update(c.kind(), stage);
+            }
             Some(Cmd::GetConfig(_)) => {
                 return reply(response::Kind::Config(self.lock().config.clone()));
             }
@@ -240,6 +261,18 @@ fn is_user_input(kind: Kind) -> bool {
             | Kind::Release
             | Kind::RetryNow
     )
+}
+
+/// A made-up release: enough to draw every card of the Updates screen.
+fn update(kind: UpdateKind, stage: UpdateStage) -> Response {
+    reply(response::Kind::UpdateState(UpdateState {
+        kind: kind as i32,
+        stage: stage as i32,
+        current_version: "26.1.1".into(),
+        new_version: "26.2.2".into(),
+        size_bytes: 12_500_000,
+        ..UpdateState::default()
+    }))
 }
 
 fn reply(kind: response::Kind) -> Response {

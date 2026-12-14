@@ -1,4 +1,4 @@
-//! Real clicks on the Servers and Split screens: a control is found by its
+//! Real clicks on the screens: a control is found by its
 //! accessible name, and what the screen asks for is checked.
 
 use crate::client::{Link, Logs, Snapshot};
@@ -12,8 +12,12 @@ use crate::telemetry::{self, Telemetry};
 use crate::theme::DARK;
 use crate::tr::Lang;
 use crate::ui_state::UiState;
-use crate::{fonts, shell};
-use charon_core::proto::{Config, LogLine, Phase, Server};
+use crate::updates::{self, Updates};
+use crate::{fonts, shell, trust};
+use charon_core::proto::{
+    ApplyWhen, Config, LogLine, Phase, Server, UpdateKind, UpdateStage, UpdateState,
+    command::Kind as Cmd,
+};
 use eframe::egui::{self, Color32, Event, Key, Modifiers, PointerButton, Pos2, accesskit, pos2};
 
 struct Window<S, A> {
@@ -388,4 +392,101 @@ fn about_rows_open_their_page() {
         act,
         Some(settings::Act::Open(settings::SubPage::Privacy))
     ));
+}
+
+fn updates_window() -> Window<Updates, updates::Act> {
+    let show = |s: &mut Updates, ui: &mut egui::Ui, snapshot: &Snapshot| {
+        let frame = updates::Frame {
+            c: &DARK,
+            lang: Lang::En,
+            snapshot,
+            edge: Color32::GRAY,
+            ms: 0,
+        };
+        s.show(ui, &frame)
+    };
+    Window::new(Updates::default(), show, config())
+}
+
+#[test]
+fn a_ready_core_is_applied_when_asked() {
+    let mut w = updates_window();
+    w.snapshot.core_update = Some(UpdateState {
+        kind: UpdateKind::Core as i32,
+        stage: UpdateStage::UpdateReady as i32,
+        new_version: "26.2.2".into(),
+        ..Default::default()
+    });
+    w.settle();
+    let name = Lang::En.updates_core_apply_when_disconnect_btn();
+    let Some(updates::Act::Send(Cmd::ApplyUpdate(req))) = w.click(name) else {
+        panic!("nothing applied");
+    };
+    assert_eq!(req.kind(), UpdateKind::Core);
+    assert_eq!(req.when(), ApplyWhen::Disconnected);
+}
+
+#[test]
+fn an_update_rule_saves_the_config() {
+    let mut w = updates_window();
+    let Some(updates::Act::Save(next)) = w.click(Lang::En.upd_rule_check()) else {
+        panic!("nothing saved");
+    };
+    assert!(next.settings.unwrap().update_check_off);
+}
+
+#[test]
+fn checking_waits_for_the_answer() {
+    let mut w = updates_window();
+    let name = Lang::En.upd_check_now();
+    let sent = w.click(name);
+    assert!(matches!(
+        sent,
+        Some(updates::Act::Send(Cmd::CheckUpdate(_)))
+    ));
+    w.settle();
+    assert!(w.click(name).is_none());
+    w.snapshot.answers += 1;
+    w.settle();
+    assert!(w.click(name).is_some());
+}
+
+fn diagnostics_window() -> Window<[bool; 7], trust::Act> {
+    let show = |parts: &mut [bool; 7], ui: &mut egui::Ui, snapshot: &Snapshot| {
+        let facts = trust::Diagnostics {
+            snapshot,
+            os: "test os",
+            zone: &jiff::tz::TimeZone::UTC,
+        };
+        trust::diagnostics(ui, &DARK, Lang::En, &facts, parts)
+    };
+    Window::new(trust::DEFAULT_PARTS, show, config())
+}
+
+#[test]
+fn the_report_is_copied_without_the_unticked_part() {
+    let mut w = diagnostics_window();
+    w.click(Lang::En.trust_diag_item_versions());
+    w.settle();
+    let act = w.click(Lang::En.trust_diag_copy_btn());
+    assert!(matches!(act, Some(trust::Act::Copied)));
+    assert!(w.copied.contains("test os"));
+    assert!(!w.copied.contains("charon "));
+}
+
+#[test]
+fn a_licence_row_shows_its_links() {
+    let mut w: Window<Option<usize>, trust::Act> = Window::new(
+        None,
+        |open, ui, _| trust::licences(ui, &DARK, Lang::En, open),
+        config(),
+    );
+    let name = Lang::En.trust_lic_full_text();
+    assert!(w.find(name).is_none());
+    w.click("Xray core");
+    w.settle();
+    let Some(trust::Act::Url(url)) = w.click(name) else {
+        panic!("no link");
+    };
+    assert!(url.contains("MPL"));
 }
