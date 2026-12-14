@@ -33,6 +33,8 @@ pub struct Prefs {
     pub country_code: String,
     /// Stops the moving light and the scene animation.
     pub reduce_effects: bool,
+    /// The first run was finished, or there was nothing for it to do.
+    pub setup_done: bool,
     /// Where it is written. `None` keeps it in memory, as tests do.
     path: Option<PathBuf>,
     rest: Map<String, Value>,
@@ -48,6 +50,7 @@ impl Default for Prefs {
             city: String::new(),
             country_code: String::new(),
             reduce_effects: false,
+            setup_done: false,
             path: None,
             rest: Map::new(),
         }
@@ -98,6 +101,7 @@ impl Prefs {
         let mut flag = |key: &str| rest.remove(key).and_then(|v| v.as_bool());
         let detect_city = flag("detectCity").unwrap_or(true);
         let reduce_effects = flag("reduceEffects").unwrap_or(false);
+        let setup_done = flag("setupDone").unwrap_or(false);
         Self {
             theme,
             language,
@@ -106,6 +110,7 @@ impl Prefs {
             city,
             country_code,
             reduce_effects,
+            setup_done,
             path: None,
             rest,
         }
@@ -133,6 +138,7 @@ impl Prefs {
             ("city", self.city.as_str().into()),
             ("countryCode", self.country_code.as_str().into()),
             ("reduceEffects", self.reduce_effects.into()),
+            ("setupDone", self.setup_done.into()),
         ] {
             map.insert(key.into(), value);
         }
@@ -189,9 +195,10 @@ mod tests {
 
     #[test]
     fn writes_back_keys_it_does_not_know() {
-        let p = Prefs::parse(r#"{"setupDone":true,"city":"Oslo"}"#);
+        let p = Prefs::parse(r#"{"setupDone":true,"city":"Oslo","later":1}"#);
         let again = Prefs::parse(&p.to_json());
         assert_eq!(again.city, "Oslo");
-        assert_eq!(again.rest.get("setupDone"), Some(&Value::Bool(true)));
+        assert!(again.setup_done);
+        assert_eq!(again.rest.get("later"), Some(&Value::from(1)));
     }
 }

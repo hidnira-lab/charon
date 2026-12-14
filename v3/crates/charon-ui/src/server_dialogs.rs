@@ -35,13 +35,13 @@ impl Open {
 
 #[derive(Default)]
 pub struct AddForm {
-    json: bool,
-    link: String,
-    config: String,
-    name: String,
-    name_touched: bool,
+    pub(crate) json: bool,
+    pub(crate) link: String,
+    pub(crate) config: String,
+    pub(crate) name: String,
+    pub(crate) name_touched: bool,
     /// The text field already took the keyboard.
-    focused: bool,
+    pub(crate) focused: bool,
     /// Set when the text replaces the connection of the server being edited.
     back: Option<Box<EditForm>>,
 }
@@ -119,7 +119,7 @@ impl EditForm {
 }
 
 /// An empty name becomes the country's, or the address.
-fn name_or_default(typed: &str, country: &str, address: &str, lang: Lang) -> String {
+pub(crate) fn name_or_default(typed: &str, country: &str, address: &str, lang: Lang) -> String {
     match typed.trim() {
         "" if !country.is_empty() => country_name(lang, country),
         "" => address.to_owned(),
@@ -150,7 +150,7 @@ pub fn show(
 }
 
 /// The two lines under a text that could not be read.
-fn error_lines(l: Lang, json: bool, e: &ImportError) -> (String, Option<String>) {
+pub(crate) fn error_lines(l: Lang, json: bool, e: &ImportError) -> (String, Option<String>) {
     match e {
         ImportError::OtherProtocol | ImportError::UnsupportedScheme(_) => (
             l.dlg_add_err_scheme().into(),
@@ -195,7 +195,7 @@ fn facts(ui: &mut Ui, c: &Colors, columns: usize, list: &[(&str, String)]) {
     }
 }
 
-fn flag_box(p: &egui::Painter, c: &Colors, at: egui::Pos2, scale: f32, code: &str) {
+pub(crate) fn flag_box(p: &egui::Painter, c: &Colors, at: egui::Pos2, scale: f32, code: &str) {
     let r = Rect::from_min_size(at, vec2(12.0, 8.0) * scale);
     if !flags::flag(p, r.min, scale, code) {
         p.rect_filled(r, 0.0, c.surface2);
@@ -273,27 +273,7 @@ fn add(ctx: &egui::Context, c: &Colors, l: Lang, config: &Config, mut form: AddF
         if form.json {
             json_editor(ui, c, l, &mut form, &read);
         } else {
-            let r = form::row(ui, 58.0);
-            let p = ui.painter().clone();
-            paint::label(&p, r.left(), r.top() + 6.0, l.dlg_add_link_label(), c.text2);
-            let warn = matches!(read, Import::Refused(_));
-            let input = Rect::from_min_max(pos2(r.left(), r.top() + 14.0), r.max);
-            let field = form::field(
-                ui,
-                c,
-                input,
-                &mut form.link,
-                Field {
-                    name: l.dlg_add_link_field(),
-                    monospace: true,
-                    warn,
-                    ..Default::default()
-                },
-            );
-            if !form.focused {
-                field.request_focus();
-                form.focused = true;
-            }
+            link_row(ui, c, l, &mut form, &read);
         }
         // The text may have just changed.
         match read_now(&form) {
@@ -404,7 +384,32 @@ fn tabs(ui: &mut Ui, c: &Colors, l: Lang, form: &mut AddForm) {
     }
 }
 
-fn json_editor(ui: &mut Ui, c: &Colors, l: Lang, form: &mut AddForm, read: &Import) {
+/// The label and the field a vless link is pasted into.
+pub(crate) fn link_row(ui: &mut Ui, c: &Colors, l: Lang, form: &mut AddForm, read: &Import) {
+    let r = form::row(ui, 58.0);
+    let p = ui.painter().clone();
+    paint::label(&p, r.left(), r.top() + 6.0, l.dlg_add_link_label(), c.text2);
+    let warn = matches!(read, Import::Refused(_));
+    let input = Rect::from_min_max(pos2(r.left(), r.top() + 14.0), r.max);
+    let field = form::field(
+        ui,
+        c,
+        input,
+        &mut form.link,
+        Field {
+            name: l.dlg_add_link_field(),
+            monospace: true,
+            warn,
+            ..Default::default()
+        },
+    );
+    if !form.focused {
+        field.request_focus();
+        form.focused = true;
+    }
+}
+
+pub(crate) fn json_editor(ui: &mut Ui, c: &Colors, l: Lang, form: &mut AddForm, read: &Import) {
     let r = form::row(ui, 168.0);
     let p = ui.painter().clone();
     let warn = matches!(read, Import::Refused(_));
@@ -477,7 +482,14 @@ fn json_editor(ui: &mut Ui, c: &Colors, l: Lang, form: &mut AddForm, read: &Impo
 }
 
 /// What was read: the name, the facts, and the code it gets.
-fn preview(ui: &mut Ui, c: &Colors, l: Lang, form: &mut AddForm, s: &Server, others: &[Server]) {
+pub(crate) fn preview(
+    ui: &mut Ui,
+    c: &Colors,
+    l: Lang,
+    form: &mut AddForm,
+    s: &Server,
+    others: &[Server],
+) {
     let named = s.display_name != s.address;
     // A name that came with the text fills the field until the user types.
     if !form.name_touched {

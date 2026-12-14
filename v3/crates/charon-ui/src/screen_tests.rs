@@ -7,6 +7,7 @@ use crate::home_view::HomeView;
 use crate::prefs::{Prefs, ThemeChoice};
 use crate::servers::{self, Servers};
 use crate::settings::{self, Machine, Settings};
+use crate::setup::{self, Setup};
 use crate::split::{self, Split};
 use crate::telemetry::{self, Telemetry};
 use crate::theme::DARK;
@@ -489,4 +490,55 @@ fn a_licence_row_shows_its_links() {
         panic!("no link");
     };
     assert!(url.contains("MPL"));
+}
+
+fn setup_window() -> Window<Setup, setup::Act> {
+    let show = |s: &mut Setup, ui: &mut egui::Ui, snapshot: &Snapshot| {
+        let frame = setup::Frame {
+            c: &DARK,
+            lang: Lang::En,
+            snapshot,
+            edge: Color32::GRAY,
+            time: crate::glass::Time::Day,
+            day: true,
+            ms: 0,
+            still: true,
+        };
+        s.show(ui, &frame)
+    };
+    let empty = Config::default();
+    Window::new(Setup::new(&empty, false), show, empty)
+}
+
+#[test]
+fn the_first_run_adds_a_server_and_connects() {
+    let en = Lang::En;
+    let mut w = setup_window();
+    w.click(en.stp_get_started());
+    // The link field takes the keyboard by itself.
+    let link = format!(
+        "vless://00000000-0000-4000-8000-000000000001@203.0.113.9:443\
+         ?security=reality&pbk={}&sni=example.com&sid=ab12\
+         &flow=xtls-rprx-vision&type=tcp#First",
+        "A".repeat(43)
+    );
+    w.type_in(&link);
+    w.click(en.stp_save_server());
+    w.click(en.stp_continue());
+    w.click(en.stp_continue());
+    let act = w.click(en.stp_connect_verify());
+    assert!(matches!(act, Some(setup::Act::Apply { connect: true })));
+    let saved = w.screen.apply(&w.snapshot.config);
+    assert_eq!(ids(&saved), ["SRV-01"]);
+    assert_eq!(saved.servers[0].display_name, "First");
+
+    w.screen.verifying(&w.snapshot, 0.0);
+    w.settle();
+    assert!(w.find(en.stp_cancel()).is_some());
+    w.snapshot.status.set_phase(Phase::Up);
+    w.settle();
+    assert!(matches!(
+        w.click(en.stp_open_charon()),
+        Some(setup::Act::Done)
+    ));
 }

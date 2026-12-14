@@ -13,6 +13,8 @@ use crate::prefs::{Prefs, ThemeChoice};
 use crate::servers::{self, Servers};
 use crate::service::{self, Busy, Service};
 use crate::settings::{self, LocationStatus, Machine, Settings, SubPage};
+use crate::setup::{self, Setup};
+use crate::setup_view::Step;
 use crate::shell::{Action, Model, Page, Shell, rect, text};
 use crate::splash::{self, Splash};
 use crate::split::{self, Split};
@@ -68,6 +70,10 @@ pub struct App {
     installing: Option<Receiver<system::Elevated>>,
     /// Over everything while the window starts.
     splash: Option<Splash>,
+    /// The first run, in place of the pages.
+    setup: Option<Setup>,
+    /// A screenshot run asked for this step of it.
+    setup_asked: Option<Step>,
     service: Service,
     /// How tall the Service screen's column was, to centre it.
     service_height: f32,
@@ -160,6 +166,15 @@ impl App {
             choosing: None,
             installing: None,
             splash: (real || env("CHARON_PAGE") == "splash").then(Splash::default),
+            setup: None,
+            setup_asked: match env("CHARON_PAGE").as_str() {
+                "setup" => Some(Step::Welcome),
+                "setup-server" => Some(Step::Server),
+                "setup-safety" => Some(Step::Safety),
+                "setup-yours" => Some(Step::Yours),
+                "setup-connect" => Some(Step::Connect),
+                _ => None,
+            },
             service: Service::default(),
             service_height: 0.0,
             starting: None,
@@ -357,6 +372,7 @@ impl App {
         self.save(s, fresh);
         self.prefs.erase();
         self.home.prefs = self.prefs.clone();
+        self.setup = None;
         self.settings = Settings::default();
         self.lang = system::language(self.prefs.language);
     }
@@ -404,7 +420,7 @@ impl App {
             settled: s.tried || s.link != Link::Connecting,
             answered: ready,
             servers: ready.then_some(s.config.servers.len()),
-            first_run: false,
+            first_run: !self.prefs.setup_done && ready && s.config.servers.is_empty(),
             hour,
             reduce: self.prefs.reduce_effects,
         };
@@ -481,6 +497,81 @@ impl App {
             Some(service::Act::ReleaseTool) => system::open_release_tool(),
             None => {}
         }
+    }
+
+    /// The first run starts by itself when nothing says it was done and the
+    /// service has answered with no server.
+    fn follow_setup(&mut self, ctx: &egui::Context, s: &Snapshot) {
+        // The Config is there once it is as new as the service says.
+        let loaded = s.link == Link::Ready && s.config.version >= s.status.config_version;
+        if self.setup.is_some() || !loaded {
+            return;
+        }
+        let config = &s.config;
+        let at_sign_in = self.machine.at_sign_in;
+        if let Some(step) = self.setup_asked.take() {
+            self.setup = Some(Setup::new(config, at_sign_in).at(step));
+        } else if !self.prefs.setup_done {
+            if config.servers.is_empty() {
+                self.setup = Some(Setup::new(config, at_sign_in));
+            } else {
+                let mut next = self.prefs.clone();
+                next.setup_done = true;
+                self.keep(ctx, next);
+            }
+        }
+    }
+
+    fn setup_page(&mut self, ui: &mut egui::Ui, s: &Snapshot, tick: f64) {
+        let ctx = ui.ctx().clone();
+        let hour = self.zone.to_datetime(jiff::Timestamp::now()).hour();
+        let frame = setup::Frame {
+            c: self.colors,
+            lang: self.lang,
+            snapshot: s,
+            edge: glass::edge(self.ambient.time),
+            time: self.ambient.time,
+            day: (6..18).contains(&hour),
+            ms: (tick * 1000.0 / FPS) as u64,
+            still: self.prefs.reduce_effects,
+        };
+        let Some(mut flow) = self.setup.take() else {
+            return;
+        };
+        match flow.show(ui, &frame) {
+            Some(setup::Act::Apply { connect }) => {
+                let config = flow.apply(&s.config);
+                self.save(s, config);
+                if flow.boot() != self.machine.at_sign_in
+                    && system::set_start_at_sign_in(flow.boot())
+                {
+                    self.machine.at_sign_in = flow.boot();
+                }
+                let next = flow.prefs(&self.prefs);
+                self.keep(&ctx, next);
+                if !connect {
+                    return self.end_setup(&ctx);
+                }
+                if self.client.send(Cmd::Connect(Empty {})) {
+                    flow.verifying(s, ctx.input(|i| i.time));
+                }
+            }
+            Some(setup::Act::Cancel) => {
+                self.client.send(Cmd::Cancel(Empty {}));
+            }
+            Some(setup::Act::Done) => return self.end_setup(&ctx),
+            Some(setup::Act::Url(url)) => system::open_url(&url),
+            None => {}
+        }
+        self.setup = Some(flow);
+    }
+
+    fn end_setup(&mut self, ctx: &egui::Context) {
+        let mut next = self.prefs.clone();
+        next.setup_done = true;
+        self.keep(ctx, next);
+        self.shell.page = Page::Home;
+        ctx.request_repaint();
     }
 
     fn copied_note(&self, ui: &egui::Ui) {
@@ -710,6 +801,7 @@ impl eframe::App for App {
         let snapshot = self.client.snapshot();
         self.follow_updates(&ctx, &snapshot);
         self.follow_service(&ctx, &snapshot);
+        self.follow_setup(&ctx, &snapshot);
         let model = self.model(&snapshot);
         if self.reconnect && snapshot.status.phase() == Phase::Idle {
             self.reconnect = false;
@@ -728,7 +820,13 @@ impl eframe::App for App {
             self.splash_page(ui, &snapshot);
             self.shell.title_bar(ui, self.colors, self.lang)
         } else {
-            let action = if snapshot.link == Link::Ready && self.service.recovered.is_none() {
+            let usable = snapshot.link == Link::Ready && self.service.recovered.is_none();
+            let action = if usable && self.setup.is_some() {
+                self.setup_page(ui, &snapshot, tick);
+                let action = self.shell.title_bar(ui, self.colors, self.lang);
+                setup::title_tag(ui, self.colors, self.lang);
+                action
+            } else if usable {
                 self.page(ui, &snapshot, model.state, tick);
                 if ctx.input(|i| i.time) < self.copied_until {
                     self.copied_note(ui);
