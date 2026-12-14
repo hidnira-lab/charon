@@ -5,6 +5,7 @@ use crate::client::{Link, Logs, Snapshot};
 use crate::config_edit;
 use crate::home_view::HomeView;
 use crate::prefs::{Prefs, ThemeChoice};
+use crate::server_sheet::{self, Pick};
 use crate::servers::{self, Servers};
 use crate::settings::{self, Machine, Settings};
 use crate::setup::{self, Setup};
@@ -541,4 +542,23 @@ fn the_first_run_adds_a_server_and_connects() {
         w.click(en.stp_open_charon()),
         Some(setup::Act::Done)
     ));
+}
+
+#[test]
+fn the_sheet_offers_every_server_but_the_one_that_failed() {
+    let show = |_: &mut (), ui: &mut egui::Ui, snapshot: &Snapshot| {
+        let view = HomeView {
+            lang: Lang::En,
+            snapshot,
+            state: UiState::Blocked,
+            now_ms: 0,
+            zone: jiff::tz::TimeZone::UTC,
+        };
+        server_sheet::show(ui.ctx(), &DARK, &view)
+    };
+    let mut w: Window<(), Pick> = Window::new((), show, config());
+    w.settle();
+    assert!(w.find("SRV-01 · SRV-01").is_none() && w.find("SRV-01").is_none());
+    let picked = w.click("SRV-02 · SRV-02");
+    assert_eq!(picked, Some(Pick::Server("SRV-02".into())));
 }

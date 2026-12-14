@@ -36,6 +36,7 @@ pub mod scene;
 mod screen_tests;
 pub mod server_dialogs;
 pub mod server_form;
+pub mod server_sheet;
 pub mod servers;
 pub mod service;
 pub mod settings;

@@ -932,6 +932,8 @@ impl App {
                 config.settings.get_or_insert_default().auto_reconnect = true;
                 return self.save(s, config);
             }
+            // Home opens its sheet itself.
+            Do::ChooseServer => return,
             Do::OpenServers => return self.shell.page = Page::Servers,
             Do::OpenTelemetry => return self.shell.page = Page::Telemetry,
             Do::OpenSettings => return self.shell.page = Page::Settings,
@@ -1099,8 +1101,10 @@ impl eframe::App for App {
                     ctx.request_repaint();
                 }
                 // A question covers the chrome too.
+                let state = UiState::project(&snapshot.status, !snapshot.config.servers.is_empty());
+                let view = self.view(&snapshot, state);
                 if self.shell.page == Page::Home
-                    && let Some(act) = self.home.overlay(ui, self.colors, self.lang)
+                    && let Some(act) = self.home.overlay(ui, self.colors, &view)
                 {
                     self.perform(&snapshot, act);
                 }

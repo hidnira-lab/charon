@@ -9,6 +9,7 @@ use crate::home_view::{
 use crate::paint::{self, Glow, bold, label, line, mono, sans, semibold, wrapped};
 use crate::prefs::Prefs;
 use crate::scene::{self, Cell};
+use crate::server_sheet::{self, Pick};
 use crate::shell::{area, notch, rect, text};
 use crate::theme::{Colors, Tone, rgba};
 use crate::tr::Lang;
@@ -43,6 +44,8 @@ pub struct Home {
     pub(crate) prefs: Prefs,
     scene: Option<(Time, Vec<Cell>)>,
     confirm_release: bool,
+    /// The "pick a server to try" sheet is open.
+    choosing: bool,
 }
 
 /// The sky's main colour, which lights the node card (board: AMB).
@@ -112,6 +115,10 @@ impl Home {
         // A hold is only lifted after it is asked twice.
         if act == Some(Do::Release) {
             self.confirm_release = true;
+            act = None;
+        }
+        if act == Some(Do::ChooseServer) {
+            self.choosing = true;
             act = None;
         }
         act
@@ -361,8 +368,18 @@ impl Home {
         }
     }
 
-    /// The question before a hold is lifted. Draw it last, over everything.
-    pub fn overlay(&mut self, ui: &mut Ui, c: &Colors, lang: Lang) -> Option<Do> {
+    /// The question before a hold is lifted, or the server sheet. Draw it last,
+    /// over everything.
+    pub fn overlay(&mut self, ui: &mut Ui, c: &Colors, view: &HomeView) -> Option<Do> {
+        let lang = view.lang;
+        if self.choosing {
+            let pick = server_sheet::show(ui.ctx(), c, view)?;
+            self.choosing = false;
+            return match pick {
+                Pick::Server(id) => Some(Do::MoveTo(id)),
+                Pick::Close => None,
+            };
+        }
         if !self.confirm_release {
             return None;
         }
@@ -1206,7 +1223,7 @@ mod tests {
                 ms: 0,
             };
             let pressed = home.show(ui, &frame);
-            let answered = home.overlay(ui, &DARK, Lang::En);
+            let answered = home.overlay(ui, &DARK, &frame.view);
             act = act.take().or(pressed).or(answered);
         });
         // Nothing paints here, so the font textures are thrown away.

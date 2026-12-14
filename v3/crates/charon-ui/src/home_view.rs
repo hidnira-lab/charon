@@ -22,6 +22,8 @@ pub enum Do {
     MoveTo(String),
     TryServer(String),
     TurnOnAutoReconnect,
+    /// Opens the sheet of servers to try.
+    ChooseServer,
     OpenServers,
     OpenTelemetry,
     OpenSettings,
@@ -738,7 +740,7 @@ impl<'a> HomeView<'a> {
                     l.blocked_banner_body().into(),
                     vec![
                         button(Do::RetryNow, l.action_retry_now(), true),
-                        button(Do::OpenServers, l.blocked_action_choose_server(), false),
+                        button(Do::ChooseServer, l.blocked_action_choose_server(), false),
                         button(Do::Release, l.action_release(), false),
                     ],
                 );
@@ -874,7 +876,7 @@ impl<'a> HomeView<'a> {
             p => p,
         };
         let edit = || button(Do::OpenServers, l.home_action_edit_server(), false);
-        let choose = || button(Do::OpenServers, l.blocked_action_choose_server(), false);
+        let choose = || button(Do::ChooseServer, l.blocked_action_choose_server(), false);
         const A4: &str = "a4-reality-keys-and-sni.md";
         const A5: &str = "a5-could-not-reach.md";
         const A7: &str = "a7-kill-switch-and-boot.md";
